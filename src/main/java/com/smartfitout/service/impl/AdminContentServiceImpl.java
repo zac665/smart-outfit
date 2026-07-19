@@ -1,0 +1,226 @@
+package com.smartfitout.service.impl;
+
+import cn.hutool.core.util.StrUtil;
+import com.baomidou.mybatisplus.core.metadata.OrderItem;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.smartfitout.common.constant.ContentConstant;
+import com.smartfitout.common.constant.RedisKeyConstant;
+import com.smartfitout.common.constant.RedisTimeConstant;
+import com.smartfitout.common.result.Result;
+import com.smartfitout.common.util.UserContext;
+import com.smartfitout.exception.BusinessException;
+import com.smartfitout.mapper.AdminContentMapper;
+import com.smartfitout.pojo.dto.ContentDTO;
+import com.smartfitout.pojo.dto.PageDTO;
+import com.smartfitout.pojo.entity.Content;
+import com.smartfitout.pojo.vo.ContentVO;
+import com.smartfitout.service.AdminContentService;
+import org.springframework.beans.BeanUtils;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.stereotype.Service;
+
+import java.io.File;
+import java.time.LocalDateTime;
+import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+
+@Service
+public class AdminContentServiceImpl extends ServiceImpl<AdminContentMapper, Content> implements AdminContentService {
+
+    @Autowired
+    private StringRedisTemplate stringRedisTemplate;
+    private ObjectMapper objectMapper=new ObjectMapper().registerModule(new JavaTimeModule());
+
+    private void evictCache(){
+        String pattern=RedisKeyConstant.ADMIN_CONTENT_INFO_KEY+"*";
+        Set<String> keys=stringRedisTemplate.keys(pattern);
+        if(!keys.isEmpty()){
+            stringRedisTemplate.delete(keys);
+        }
+    }
+
+    @Value("${upload.content-dir}")
+    private String contentDir;
+
+    @Value("${upload.content-url-prefix}")
+    private String contentUrlPrefix;
+
+    @Override
+    public Result getAdminContentList(ContentDTO contentDTO) {
+        Long userId = UserContext.getUserId();
+        if(userId == null){
+            throw new BusinessException("用户未登录");
+        }
+        Page<Content> page=contentDTO.toMPPage(new OrderItem().setColumn("updated_at").setAsc(false));
+        String contentKey= RedisKeyConstant.ADMIN_CONTENT_INFO_KEY+contentDTO.buildAdminKey();
+        String cacheContent=stringRedisTemplate.opsForValue().get(contentKey);
+        if(cacheContent != null){
+            try{
+                PageDTO<ContentVO> cachedPage= objectMapper.readValue(cacheContent,
+                        new TypeReference<PageDTO<ContentVO>>(){});
+                return Result.ok(cachedPage);
+            }catch (Exception e){
+                evictCache();
+                throw new BusinessException("缓存数据解析失败,已清除缓存");
+            }
+        }
+        page=query()
+                .like(StrUtil.isNotBlank(contentDTO.getTitle()), "title", contentDTO.getTitle())
+                .eq(StrUtil.isNotBlank(contentDTO.getCategory()), "category", contentDTO.getCategory())
+                .eq(StrUtil.isNotBlank(contentDTO.getStatus()), "status", contentDTO.getStatus())
+                .page(page);
+        if(page.getRecords().isEmpty()){
+            return Result.ok(new PageDTO<ContentVO>());
+        }
+        PageDTO<ContentVO> pageDTO = PageDTO.of(page, ContentVO.class);
+        try{
+            int ttl= RedisTimeConstant.CONTENT_LIST_EXPIRE_TIME
+                    + ThreadLocalRandom.current().nextInt(RedisTimeConstant.OFFSET_TIME);
+            stringRedisTemplate.opsForValue().set(contentKey, objectMapper.writeValueAsString(pageDTO),
+                    ttl, TimeUnit.SECONDS);
+        }catch (Exception e){
+            evictCache();
+            throw new BusinessException("缓存数据失败,已清除缓存");
+        }
+        return Result.ok(pageDTO);
+    }
+
+    @Override
+    public Result createContent(ContentDTO contentDTO) {
+        Long userId = UserContext.getUserId();
+        if (userId == null) {
+            throw new BusinessException("用户未登录");
+        }
+        Content content = new Content();
+        String category = contentDTO.getCategory();
+        if (StrUtil.isBlank(category)) {
+            throw new BusinessException("分类不能为空");
+        }
+        BeanUtils.copyProperties(contentDTO, content);
+        content.setAuthor(contentDTO.getAuthor());
+        content.setStatus(ContentConstant.PUBLISHED);
+        content.setCreatedAt(LocalDateTime.now());
+        content.setUpdatedAt(LocalDateTime.now());
+        save(content);
+        evictCache();
+
+        return Result.ok();
+    }
+
+    @Override
+    public Result updateContent(ContentDTO contentDTO) {
+        Long userId = UserContext.getUserId();
+        if (userId == null) {
+            throw new BusinessException("用户未登录");
+        }
+        Content content = query().eq("id", contentDTO.getId()).one();
+        if (content == null) {
+            throw new BusinessException("内容不存在");
+        }
+        // 更新允许修改的字段
+        if (StrUtil.isNotBlank(contentDTO.getTitle())) {
+            content.setTitle(contentDTO.getTitle());
+        }
+        if (StrUtil.isNotBlank(contentDTO.getCategory())) {
+            content.setCategory(contentDTO.getCategory());
+        }
+        if (contentDTO.getCover() != null && !contentDTO.getCover().equals(content.getCover())) {
+            // 封面变更，删除旧封面图片
+            deleteCoverImage(content.getCover());
+            content.setCover(contentDTO.getCover());
+        }
+        if (contentDTO.getTags() != null) {
+            content.setTags(contentDTO.getTags());
+        }
+        if (StrUtil.isBlank(contentDTO.getAuthor())) {
+            throw new BusinessException("作者不能为空");
+        }
+        content.setAuthor(contentDTO.getAuthor());
+        if (contentDTO.getContent() != null) {
+            content.setContent(contentDTO.getContent());
+        }
+        if (contentDTO.getSummary() != null) {
+            content.setSummary(contentDTO.getSummary());
+        }
+        content.setUpdatedAt(LocalDateTime.now());
+        updateById(content);
+        evictCache();
+        return Result.ok();
+    }
+
+    private void deleteCoverImage(String cover) {
+        if (cover != null && cover.startsWith(contentUrlPrefix)) {
+            String filename = cover.substring(contentUrlPrefix.length());
+            File file = new File(contentDir,filename);
+            if (file.exists()) {
+                file.delete();
+            }
+        }
+    }
+
+    @Override
+    public Result deleteContent(Long id) {
+        Long userId = UserContext.getUserId();
+        if (userId == null) {
+            throw new BusinessException("用户未登录");
+        }
+        Content content = query().eq("id", id).one();
+        if (content == null) {
+            throw new BusinessException("内容不存在");
+        }
+        // 删除封面图片
+        deleteCoverImage(content.getCover());
+        removeById(id);
+        evictCache();
+        return Result.ok();
+    }
+
+    @Override
+    public Result publishContent(Long id) {
+        Long userId = UserContext.getUserId();
+        if (userId == null) {
+            throw new BusinessException("用户未登录");
+        }
+        Content content = query().eq("id", id).one();
+        if (content == null) {
+            throw new BusinessException("内容不存在");
+        }
+        if (content.getStatus().equals(ContentConstant.ARCHIVED)){
+            content.setStatus(ContentConstant.PUBLISHED);
+        }else {
+            throw new BusinessException("内容已发布");
+        }
+        updateById(content);
+        evictCache();
+
+        return Result.ok();
+    }
+
+    @Override
+    public Result unpublishContent(Long id) {
+        Long userId = UserContext.getUserId();
+        if (userId == null) {
+            throw new BusinessException("用户未登录");
+        }
+        Content content = query().eq("id", id).one();
+        if (content == null) {
+            throw new BusinessException("内容不存在");
+        }
+        if (content.getStatus().equals(ContentConstant.PUBLISHED)) {
+            content.setStatus(ContentConstant.ARCHIVED);
+        }else{
+            throw new BusinessException("内容已下架");
+        }
+        updateById(content);
+        evictCache();
+
+        return Result.ok();
+    }
+}

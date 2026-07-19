@@ -1,0 +1,18 @@
+package com.smartfitout.common.constant;
+
+public class RedisTimeConstant {
+    //用户信息过期时间:5分钟
+    public static final int USER_INFO_EXPIRE_TIME = 5*60 ;
+    //衣物列表过期时间:5分钟
+    public static final int CLOTH_LIST_EXPIRE_TIME = 5*60 ;
+    //内容列表信息过期:5分钟
+    public static final int CONTENT_LIST_EXPIRE_TIME = 5*60 ;
+    //标签列表过期时间:5分钟
+    public static final int TAG_LIST_EXPIRE_TIME = 5*60 ;
+    //内容点赞过期时间:5分钟
+    public static final int CONTENT_LIKE_SET_EXPIRE_TIME = 5*60 ;
+    //内容详情过期时间:5分钟
+    public static final int CONTENT_DETAIL_EXPIRE_TIME = 5*60 ;
+    //偏移时间:60秒
+    public static final int OFFSET_TIME = 60 ;
+}

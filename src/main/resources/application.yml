@@ -1,0 +1,73 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: smart-fitout
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 20MB
+
+  ai:
+    dashscope:
+      api-key: ${DASHSCOPE_API_KEY}
+      chat:
+        options:
+          model: qwen3.7-plus
+          temperature: 0.8
+          max_tokens: 1024
+          multi-model: true
+
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://localhost:3306/smart_outfit_ai?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai&allowMultiQueries=true
+    username: root
+    password: 1234
+
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      database: 2
+
+  rabbitmq:
+    host: localhost
+    port: 5672
+    username: guest
+    password: guest
+    virtual-host: /
+
+logging:
+  level:
+    org.springframework.ai.chat.client.advisor: debug
+    com.smartoutfit: debug
+
+redisson:
+  single-server-config:
+    address: redis://localhost:6379
+    database: 2
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+  global-config:
+    db-config:
+      id-type: auto
+  mapper-locations: classpath*:com/smartfitout/mapper/*.xml
+
+jwt:
+  secret: RailRush2026SecretKeyForJwtTokenGeneration
+  access-expiration: 900000 # AccessToken 15分钟
+  refresh-expiration: 604800000 # RefreshToken 7天
+  refresh_threshold: 300000 # 剩余5分钟刷新
+
+upload:
+  avatar-dir: ./uploads/avatar/
+  avatar-url-prefix: /uploads/avatar/
+  clothes-dir: ./uploads/clothes/
+  clothes-url-prefix: /uploads/clothes/
+  content-dir: ./uploads/content/
+  content-url-prefix: /uploads/content/
+
