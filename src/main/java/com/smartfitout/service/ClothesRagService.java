@@ -1,21 +1,27 @@
 package com.smartfitout.service;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smartfitout.common.constant.RedisKeyConstant;
 import com.smartfitout.pojo.entity.Clothes;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 /**
  * 衣柜 RAG 向量检索服务
- * - 将用户衣物转为文本描述，写入 VectorStore（内存版 SimpleVectorStore）
- * - 根据用户问题自动检索最相关的衣物条目
+ * - 将用户衣物转为文本描述，写入 SimpleVectorStore（内存向量检索）
+ * - Document 列表同步持久化到 Redis，重启后自动恢复（无需 Redis Stack）
+ * - 根据用户问题自动检索最相关的衣物条目，按 userId 过滤防止跨用户检索
  */
 @Service
 @RequiredArgsConstructor
@@ -24,37 +30,16 @@ public class ClothesRagService {
 
     private final VectorStore vectorStore;
     private final ClothesService clothesService;
+    private final StringRedisTemplate stringRedisTemplate;
+    private final ObjectMapper objectMapper;
 
     /** 记录每个用户已索引的衣物 ID 集合，避免重复索引 */
     private final Map<Long, Set<Long>> indexedClothesMap = new ConcurrentHashMap<>();
 
-    /**
-     * 索引指定用户的所有衣物到向量库
-     * 按需调用（首次 RAG 查询时自动触发）
-     */
-    public void indexUserClothes(Long userId) {
-        List<Clothes> clothes = clothesService.lambdaQuery()
-                .eq(Clothes::getUserId, userId)
-                .list();
+    private static final String VECTOR_KEY_PREFIX = RedisKeyConstant.CLOTHES_VECTOR_KEY;
+    private static final long VECTOR_TTL_HOURS = 24;
 
-        if (clothes.isEmpty()) {
-            log.debug("用户 {} 无衣物数据，跳过索引", userId);
-            return;
-        }
-
-        List<Document> documents = clothes.stream()
-                .map(c -> new Document(
-                        buildClothesId(c),
-                        formatClothesText(c),
-                        buildMetadata(c)
-                ))
-                .collect(Collectors.toList());
-
-        vectorStore.add(documents);
-        indexedClothesMap.put(userId,
-                clothes.stream().map(Clothes::getId).collect(Collectors.toSet()));
-        log.info("用户 {} 已索引 {} 件衣物", userId, documents.size());
-    }
+    // ===== 检索 =====
 
     /**
      * 根据用户问题，向量检索最相关的衣物描述
@@ -64,7 +49,7 @@ public class ClothesRagService {
      * @return 衣物描述文本列表
      */
     public List<String> searchRelevantClothes(String query, Long userId, int topK) {
-        // 首次查询时自动索引
+        // 首次查询时自动索引（优先从 Redis 恢复）
         if (!indexedClothesMap.containsKey(userId)) {
             indexUserClothes(userId);
         }
@@ -73,60 +58,194 @@ public class ClothesRagService {
             return Collections.emptyList();
         }
 
-        // 向量相似度检索
+        // 向量相似度检索：多检索 topK*5 条，再按 userId 过滤（SimpleVectorStore 不支持 metadata 过滤）
+        int searchLimit = Math.max(topK * 5, 10);
         List<Document> results = vectorStore.similaritySearch(
                 SearchRequest.builder()
                         .query(query)
-                        .topK(topK)
+                        .topK(searchLimit)
                         .similarityThreshold(0.3)
                         .build()
         );
 
+        // 按 userId 过滤，防止跨用户检索
+        String userIdStr = String.valueOf(userId);
         return results.stream()
+                .filter(doc -> {
+                    Object docUserId = doc.getMetadata().get("userId");
+                    return docUserId != null && userIdStr.equals(String.valueOf(docUserId));
+                })
+                .limit(topK)
                 .map(Document::getText)
                 .collect(Collectors.toList());
     }
 
+    // ===== 索引管理 =====
+
     /**
-     * 增量索引：新增或更新单件衣物
+     * 索引指定用户的所有衣物到向量库
+     * 优先从 Redis 恢复，Redis 无数据时从数据库查询并写入 Redis
+     */
+    public void indexUserClothes(Long userId) {
+        // 1. 先尝试从 Redis 恢复
+        List<Document> restored = loadFromRedis(userId);
+        if (restored != null && !restored.isEmpty()) {
+            vectorStore.add(restored);
+            Set<Long> ids = extractClothesIds(restored);
+            indexedClothesMap.put(userId, ids);
+            log.info("用户 {} 从 Redis 恢复 {} 件衣物索引", userId, restored.size());
+            return;
+        }
+
+        // 2. Redis 无数据，从数据库查询并构建
+        List<Document> documents = buildDocumentsForUser(userId);
+        if (documents.isEmpty()) {
+            log.debug("用户 {} 无衣物数据，跳过索引", userId);
+            indexedClothesMap.put(userId, Collections.emptySet());
+            saveToRedis(userId, Collections.emptyList());
+            return;
+        }
+
+        // 3. 写入向量库 + Redis
+        addToVectorStore(userId, documents);
+        log.info("用户 {} 已索引 {} 件衣物（已同步至 Redis）", userId, documents.size());
+    }
+
+    /**
+     * 增量索引：新增单件衣物
      */
     public void indexSingleClothes(Clothes clothes) {
-        Document doc = new Document(
-                buildClothesId(clothes),
-                formatClothesText(clothes),
-                buildMetadata(clothes)
-        );
-        vectorStore.add(Collections.singletonList(doc));
-
+        vectorStore.add(Collections.singletonList(toDocument(clothes)));
         indexedClothesMap
                 .computeIfAbsent(clothes.getUserId(), k -> new HashSet<>())
                 .add(clothes.getId());
+        syncRedisFromDb(clothes.getUserId());
     }
 
     /**
      * 删除衣物索引
      */
     public void removeClothesIndex(Long clothesId, Long userId) {
-        String docId = "clothes_" + clothesId;
-        vectorStore.delete(Collections.singletonList(docId));
+        vectorStore.delete(Collections.singletonList("clothes_" + clothesId));
         Set<Long> indexed = indexedClothesMap.get(userId);
         if (indexed != null) {
             indexed.remove(clothesId);
         }
+        syncRedisFromDb(userId);
     }
 
     /**
      * 重新索引用户全部衣物（衣物增删改后调用）
      */
     public void reindexUserClothes(Long userId) {
-        indexedClothesMap.remove(userId);
-        indexUserClothes(userId);
+        // 1. 删除旧的 Document
+        deleteOldDocuments(userId);
+
+        // 2. 从数据库重建
+        List<Document> documents = buildDocumentsForUser(userId);
+        if (documents.isEmpty()) {
+            log.debug("用户 {} 无衣物数据，跳过重建索引", userId);
+            indexedClothesMap.put(userId, Collections.emptySet());
+            saveToRedis(userId, Collections.emptyList());
+            return;
+        }
+
+        addToVectorStore(userId, documents);
+        log.info("用户 {} 重建索引完成，共 {} 件衣物", userId, documents.size());
+    }
+
+    // ===== Redis 持久化 =====
+
+    /** 序列化 Document 列表到 Redis */
+    private void saveToRedis(Long userId, List<Document> documents) {
+        String key = VECTOR_KEY_PREFIX + userId;
+        try {
+            List<DocEntry> entries = documents.stream()
+                    .map(doc -> new DocEntry(doc.getId(), doc.getText(), doc.getMetadata()))
+                    .collect(Collectors.toList());
+            String json = objectMapper.writeValueAsString(entries);
+            stringRedisTemplate.opsForValue().set(key, json, VECTOR_TTL_HOURS, TimeUnit.HOURS);
+        } catch (Exception e) {
+            log.warn("衣物向量索引写入 Redis 失败, userId={}: {}", userId, e.getMessage());
+        }
+    }
+
+    /** 从 Redis 反序列化 Document 列表 */
+    private List<Document> loadFromRedis(Long userId) {
+        String key = VECTOR_KEY_PREFIX + userId;
+        try {
+            String json = stringRedisTemplate.opsForValue().get(key);
+            if (json == null || json.isEmpty()) {
+                return null;
+            }
+            List<DocEntry> entries = objectMapper.readValue(json,
+                    new TypeReference<List<DocEntry>>() {});
+            if (entries.isEmpty()) {
+                return Collections.emptyList(); // 空标记
+            }
+            return entries.stream()
+                    .map(e -> new Document(e.id, e.text, e.metadata))
+                    .collect(Collectors.toList());
+        } catch (Exception e) {
+            log.warn("衣物向量索引从 Redis 读取失败, userId={}: {}", userId, e.getMessage());
+            return null;
+        }
+    }
+
+    /** 从数据库查询并同步到 Redis（增量索引时调用） */
+    private void syncRedisFromDb(Long userId) {
+        try {
+            saveToRedis(userId, buildDocumentsForUser(userId));
+        } catch (Exception e) {
+            log.warn("更新 Redis 衣物索引失败, userId={}: {}", userId, e.getMessage());
+        }
     }
 
     // ===== 内部工具方法 =====
 
-    private String buildClothesId(Clothes c) {
-        return "clothes_" + c.getId();
+    /** 从数据库查询用户衣物并构建 Document 列表 */
+    private List<Document> buildDocumentsForUser(Long userId) {
+        List<Clothes> clothes = clothesService.lambdaQuery()
+                .eq(Clothes::getUserId, userId)
+                .list();
+        return clothes.stream().map(this::toDocument).collect(Collectors.toList());
+    }
+
+    /** 单件衣物 → Document */
+    private Document toDocument(Clothes c) {
+        return new Document("clothes_" + c.getId(), formatClothesText(c), buildMetadata(c));
+    }
+
+    /** 将 Document 列表写入向量库并更新索引映射 + Redis */
+    private void addToVectorStore(Long userId, List<Document> documents) {
+        vectorStore.add(documents);
+        indexedClothesMap.put(userId, extractClothesIds(documents));
+        saveToRedis(userId, documents);
+    }
+
+    /** 删除用户旧的向量索引 */
+    private void deleteOldDocuments(Long userId) {
+        Set<Long> oldIds = indexedClothesMap.remove(userId);
+        if (oldIds != null && !oldIds.isEmpty()) {
+            List<String> oldDocIds = oldIds.stream()
+                    .map(id -> "clothes_" + id)
+                    .collect(Collectors.toList());
+            try {
+                vectorStore.delete(oldDocIds);
+            } catch (Exception e) {
+                log.warn("删除旧索引失败，继续重建: {}", e.getMessage());
+            }
+        }
+    }
+
+    /** 从 Document 列表的 metadata 中提取 clothesId 集合 */
+    private static Set<Long> extractClothesIds(List<Document> documents) {
+        return documents.stream()
+                .map(doc -> {
+                    Object cid = doc.getMetadata().get("clothesId");
+                    return cid != null ? Long.valueOf(String.valueOf(cid)) : 0L;
+                })
+                .collect(Collectors.toSet());
     }
 
     /**
@@ -153,5 +272,20 @@ public class ClothesRagService {
         meta.put("category", c.getCategory());
         meta.put("season", c.getSeason());
         return meta;
+    }
+
+    /** Redis 序列化用的中间结构 */
+    private static class DocEntry {
+        public String id;
+        public String text;
+        public Map<String, Object> metadata;
+
+        public DocEntry() {}
+
+        public DocEntry(String id, String text, Map<String, Object> metadata) {
+            this.id = id;
+            this.text = text;
+            this.metadata = metadata;
+        }
     }
 }

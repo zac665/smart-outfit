@@ -18,9 +18,11 @@ import com.smartfitout.pojo.dto.PageDTO;
 import com.smartfitout.pojo.entity.Clothes;
 import com.smartfitout.pojo.vo.ClothesVO;
 import com.smartfitout.service.ClothesService;
+import com.smartfitout.service.ClothesRagService;
 import com.smartfitout.mapper.ClothesMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
@@ -46,6 +48,11 @@ public class ClothesServiceImpl extends ServiceImpl<ClothesMapper, Clothes>
 
     @Autowired
     private StringRedisTemplate stringRedisTemplate;
+
+    @Autowired
+    @Lazy
+    private ClothesRagService clothesRagService;
+
     private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
 
     @Value("${upload.clothes-dir:./uploads/clothes/}")
@@ -134,6 +141,13 @@ public class ClothesServiceImpl extends ServiceImpl<ClothesMapper, Clothes>
         save(clothes);
         evictCache(userId);
 
+        // 同步向量索引（新增衣物）
+        try {
+            clothesRagService.indexSingleClothes(clothes);
+        } catch (Exception e) {
+            // 索引失败不影响主流程，下次查询时会自动重建
+        }
+
         return Result.ok();
     }
 
@@ -154,6 +168,13 @@ public class ClothesServiceImpl extends ServiceImpl<ClothesMapper, Clothes>
         clothes.setUserId(userId);
         updateById(clothes);
         evictCache(userId);
+
+        // 同步向量索引（更新后重建）
+        try {
+            clothesRagService.reindexUserClothes(userId);
+        } catch (Exception e) {
+            // 索引重建失败不影响主流程
+        }
         return Result.ok();
     }
 
@@ -170,6 +191,13 @@ public class ClothesServiceImpl extends ServiceImpl<ClothesMapper, Clothes>
         deleteClothesImage(existing.getImage());
         removeById(id);
         evictCache(userId);
+
+        // 同步向量索引（删除衣物）
+        try {
+            clothesRagService.removeClothesIndex(id, userId);
+        } catch (Exception e) {
+            // 索引删除失败不影响主流程
+        }
         return Result.ok();
     }
 
@@ -190,6 +218,13 @@ public class ClothesServiceImpl extends ServiceImpl<ClothesMapper, Clothes>
         // 只删除自己的衣物
         remove(query().in("id", ids).eq("user_id", userId).getWrapper());
         evictCache(userId);
+
+        // 同步向量索引（批量删除后重建）
+        try {
+            clothesRagService.reindexUserClothes(userId);
+        } catch (Exception e) {
+            // 索引重建失败不影响主流程
+        }
         return Result.ok();
     }
 

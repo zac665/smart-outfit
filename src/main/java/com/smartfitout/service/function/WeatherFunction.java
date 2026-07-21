@@ -1,5 +1,7 @@
 package com.smartfitout.service.function;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ToolContext;
@@ -7,17 +9,27 @@ import org.springframework.context.annotation.Description;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.function.BiFunction;
 
 /**
  * Function Calling：查询指定城市的实时天气信息
  * 使用 wttr.in 免费天气 API，无需 API Key
+ * <p>
+ * 重构要点：
+ * 1. 注入单例 RestTemplate（复用连接池，替代每次 new RestTemplate）
+ * 2. 用 ObjectMapper 解析 JSON（替代手动字符串匹配，避免解析崩溃）
+ * 3. URL 编码 city 参数，防止注入
  */
 @Component("weatherFunction")
 @Description("查询指定城市的实时天气信息，包括温度、湿度、天气状况、风力等。当需要了解某地天气以给出穿搭建议时调用此函数。")
 @RequiredArgsConstructor
 @Slf4j
 public class WeatherFunction implements BiFunction<WeatherFunction.Request, ToolContext, String> {
+
+    private final RestTemplate restTemplate;
+    private final ObjectMapper objectMapper;
 
     public record Request(String city) {}
 
@@ -31,16 +43,15 @@ public class WeatherFunction implements BiFunction<WeatherFunction.Request, Tool
         log.info("[Function Calling] 查询天气, city={}", city);
 
         try {
-            RestTemplate restTemplate = new RestTemplate();
-            // wttr.in 免费 API，format=j1 返回 JSON
-            String url = "https://wttr.in/" + city + "?format=j1&lang=zh";
+            // URL 编码，防止特殊字符注入
+            String encodedCity = URLEncoder.encode(city, StandardCharsets.UTF_8);
+            String url = "https://wttr.in/" + encodedCity + "?format=j1&lang=zh";
             String response = restTemplate.getForObject(url, String.class);
 
             if (response == null || response.isEmpty()) {
                 return "无法获取「" + city + "」的天气信息，请检查城市名称是否正确。";
             }
 
-            // 简单解析 JSON 关键字段（避免引入额外依赖）
             return parseWeatherJson(response, city);
         } catch (Exception e) {
             log.warn("[Function Calling] 天气查询失败: city={}, error={}", city, e.getMessage());
@@ -49,53 +60,39 @@ public class WeatherFunction implements BiFunction<WeatherFunction.Request, Tool
     }
 
     /**
-     * 简单解析 wttr.in JSON 响应，提取关键天气信息
+     * 使用 ObjectMapper 解析 wttr.in JSON 响应
      */
     private String parseWeatherJson(String json, String city) {
         try {
-            // 使用简单的字符串解析提取关键信息
+            JsonNode root = objectMapper.readTree(json);
+            JsonNode current = root.path("current_condition").get(0);
+
+            if (current == null || current.isMissingNode()) {
+                return "获取到「" + city + "」的天气数据，但未找到当前天气信息。";
+            }
+
             StringBuilder sb = new StringBuilder();
             sb.append("「").append(city).append("」实时天气：\n");
 
-            // 提取当前天气描述
-            String weatherDesc = extractJsonValue(json, "weatherDesc");
-            if (weatherDesc != null) {
-                sb.append("- 天气状况: ").append(weatherDesc).append("\n");
+            // 天气状况：优先中文描述，fallback 英文
+            JsonNode langZh = current.path("lang_zh");
+            if (langZh.isArray() && langZh.size() > 0) {
+                sb.append("- 天气状况: ").append(langZh.get(0).path("value").asText()).append("\n");
+            } else {
+                JsonNode weatherDesc = current.path("weatherDesc");
+                if (weatherDesc.isArray() && weatherDesc.size() > 0) {
+                    sb.append("- 天气状况: ").append(weatherDesc.get(0).path("value").asText()).append("\n");
+                }
             }
 
-            // 提取温度（摄氏度）
-            String tempC = extractJsonValue(json, "temp_C");
-            if (tempC != null) {
-                sb.append("- 当前温度: ").append(tempC).append("°C\n");
-            }
+            sb.append("- 当前温度: ").append(current.path("temp_C").asText()).append("°C\n");
+            sb.append("- 体感温度: ").append(current.path("FeelsLikeC").asText()).append("°C\n");
+            sb.append("- 湿度: ").append(current.path("humidity").asText()).append("%\n");
+            sb.append("- 风速: ").append(current.path("windspeedKmph").asText()).append(" km/h\n");
+            sb.append("- 风向: ").append(current.path("winddir16Point").asText()).append("\n");
 
-            // 提取体感温度
-            String feelsLike = extractJsonValue(json, "FeelsLikeC");
-            if (feelsLike != null) {
-                sb.append("- 体感温度: ").append(feelsLike).append("°C\n");
-            }
-
-            // 提取湿度
-            String humidity = extractJsonValue(json, "humidity");
-            if (humidity != null) {
-                sb.append("- 湿度: ").append(humidity).append("%\n");
-            }
-
-            // 提取风速
-            String windSpeed = extractJsonValue(json, "windspeedKmph");
-            if (windSpeed != null) {
-                sb.append("- 风速: ").append(windSpeed).append(" km/h\n");
-            }
-
-            // 提取风向
-            String windDir = extractJsonValue(json, "winddir16Point");
-            if (windDir != null) {
-                sb.append("- 风向: ").append(windDir).append("\n");
-            }
-
-            // 提取能见度
-            String visibility = extractJsonValue(json, "visibility");
-            if (visibility != null) {
+            String visibility = current.path("visibility").asText("");
+            if (!visibility.isEmpty()) {
                 sb.append("- 能见度: ").append(visibility).append(" km\n");
             }
 
@@ -104,25 +101,5 @@ public class WeatherFunction implements BiFunction<WeatherFunction.Request, Tool
             log.warn("天气 JSON 解析失败: {}", e.getMessage());
             return "获取到「" + city + "」的天气数据，但解析失败。";
         }
-    }
-
-    /**
-     * 从 JSON 字符串中简单提取第一个匹配的 key 值
-     */
-    private String extractJsonValue(String json, String key) {
-        String pattern = "\"" + key + "\"";
-        int idx = json.indexOf(pattern);
-        if (idx < 0) return null;
-
-        int colonIdx = json.indexOf(":", idx + pattern.length());
-        if (colonIdx < 0) return null;
-
-        // 找到下一个引号
-        int startQuote = json.indexOf("\"", colonIdx + 1);
-        if (startQuote < 0) return null;
-        int endQuote = json.indexOf("\"", startQuote + 1);
-        if (endQuote < 0) return null;
-
-        return json.substring(startQuote + 1, endQuote).trim();
     }
 }

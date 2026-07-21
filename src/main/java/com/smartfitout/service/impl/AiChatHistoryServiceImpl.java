@@ -14,9 +14,5 @@ import org.springframework.stereotype.Service;
 @Service
 public class AiChatHistoryServiceImpl extends ServiceImpl<AiChatHistoryMapper, AiChatHistory>
     implements AiChatHistoryService{
-
 }
-
-
-
 

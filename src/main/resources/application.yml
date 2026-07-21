@@ -16,7 +16,7 @@ spring:
         options:
           model: qwen3.7-plus
           temperature: 0.8
-          max_tokens: 4192
+          max_tokens: 2048
           multi-model: true
       embedding:
         options:
@@ -44,6 +44,7 @@ spring:
 logging:
   level:
     org.springframework.ai.chat.client.advisor: debug
+    org.springframework.ai.chat.model.MessageAggregator: OFF
     com.smartoutfit: debug
 
 redisson:

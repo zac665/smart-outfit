@@ -15,4 +15,8 @@ public class RedisTimeConstant {
     public static final int CONTENT_DETAIL_EXPIRE_TIME = 5*60 ;
     //偏移时间:60秒
     public static final int OFFSET_TIME = 60 ;
+    //AI对话RAG检索结果缓存:5分钟
+    public static final int AI_RAG_CACHE_EXPIRE = 5*60 ;
+    //AI对话响应缓存:10分钟
+    public static final int AI_RESP_CACHE_EXPIRE = 10*60 ;
 }
