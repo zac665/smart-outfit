@@ -44,11 +44,6 @@ public class AiChatHistory implements Serializable {
     private String response;
 
     /**
-     * 是否使用RAG：0-否 / 1-是
-     */
-    private Integer useRag;
-
-    /**
      * 本次对话消耗的Token数
      */
     private Integer tokenCount;
