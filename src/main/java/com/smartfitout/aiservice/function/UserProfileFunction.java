@@ -1,4 +1,4 @@
-package com.smartfitout.service.function;
+package com.smartfitout.aiservice.function;
 
 import com.smartfitout.pojo.entity.User;
 import com.smartfitout.service.UserService;

@@ -1,4 +1,4 @@
-package com.smartfitout.service;
+package com.smartfitout.aiservice;
 
 import cn.hutool.core.util.StrUtil;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -12,7 +12,9 @@ import com.smartfitout.pojo.entity.AiChatHistory;
 import com.smartfitout.pojo.entity.Clothes;
 import com.smartfitout.pojo.entity.Content;
 import com.smartfitout.pojo.vo.ChatEventVO;
-import com.smartfitout.service.function.WeatherFunction;
+import com.smartfitout.aiservice.function.WeatherFunction;
+import com.smartfitout.service.ClothesService;
+import com.smartfitout.service.ContentService;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;

@@ -37,7 +37,7 @@ public class OutfitPlan implements Serializable {
     private String type;
 
     /**
-     * 状态：processing-生成中 / completed-完成 / failed-失败
+     * 状态：processing-生成中 / completed-完成 / failed-失败 / cancelled-已取消
      */
     private String status;
 

@@ -1,9 +1,10 @@
-package com.smartfitout.service;
+package com.smartfitout.aiservice;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartfitout.common.constant.RedisKeyConstant;
 import com.smartfitout.pojo.entity.Clothes;
+import com.smartfitout.service.ClothesService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;

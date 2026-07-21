@@ -1,4 +1,4 @@
-package com.smartfitout.service;
+package com.smartfitout.aiservice;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.IService;
@@ -13,9 +13,10 @@ public interface OutfitPlanService extends IService<OutfitPlan> {
      * 创建异步穿搭计划任务
      * @param type 方案类型：week_plan / daily / date / custom
      * @param userId 用户ID
+     * @param retryTaskId 重新生成时传入的旧任务ID（可为 null）
      * @return 任务实体（含 taskId）
      */
-    OutfitPlan createPlan(String type, Long userId);
+    OutfitPlan createPlan(String type, Long userId, String retryTaskId);
 
     /**
      * 查询任务状态与内容

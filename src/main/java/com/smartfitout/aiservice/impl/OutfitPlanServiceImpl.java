@@ -1,4 +1,4 @@
-package com.smartfitout.service.impl;
+package com.smartfitout.aiservice.impl;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -7,7 +7,8 @@ import com.smartfitout.mapper.OutfitPlanMapper;
 import com.smartfitout.pojo.entity.Clothes;
 import com.smartfitout.pojo.entity.OutfitPlan;
 import com.smartfitout.service.ClothesService;
-import com.smartfitout.service.OutfitPlanService;
+import com.smartfitout.aiservice.OutfitPlanService;
+import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
@@ -33,8 +34,44 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
     /** 正在执行的异步任务，key=taskId */
     private final ConcurrentHashMap<String, CompletableFuture<?>> runningTasks = new ConcurrentHashMap<>();
 
+    /**
+     * 启动恢复：服务重启后，将所有 DB 中仍为 processing 状态的任务标记为 failed。
+     * 因为 runningTasks 是 JVM 内存，重启后丢失，这些任务实际已中断无法完成。
+     */
+    @PostConstruct
+    public void recoverStuckTasks() {
+        List<OutfitPlan> stuckPlans = lambdaQuery()
+                .eq(OutfitPlan::getStatus, "processing")
+                .list();
+        if (stuckPlans.isEmpty()) return;
+        log.warn("[启动恢复] 发现 {} 个卡死的 processing 任务，标记为 failed", stuckPlans.size());
+        for (OutfitPlan plan : stuckPlans) {
+            plan.setStatus("failed");
+            plan.setErrorMsg("服务重启，任务中断");
+            plan.setUpdatedAt(new Date());
+            updateById(plan);
+        }
+    }
+
     @Override
-    public OutfitPlan createPlan(String type, Long userId) {
+    public OutfitPlan createPlan(String type, Long userId, String retryTaskId) {
+        // 重新生成：将旧任务标记为 cancelled（仅当旧任务存在且属于当前用户）
+        if (retryTaskId != null && !retryTaskId.isEmpty()) {
+            OutfitPlan oldPlan = lambdaQuery()
+                    .eq(OutfitPlan::getTaskId, retryTaskId)
+                    .eq(OutfitPlan::getUserId, userId)
+                    .one();
+            if (oldPlan != null && "processing".equals(oldPlan.getStatus())) {
+                // 旧任务还在生成中，先取消
+                CompletableFuture<?> oldFuture = runningTasks.remove(retryTaskId);
+                if (oldFuture != null) oldFuture.cancel(true);
+                oldPlan.setStatus("cancelled");
+                oldPlan.setErrorMsg("用户重新生成，旧任务已取消");
+                oldPlan.setUpdatedAt(new Date());
+                updateById(oldPlan);
+            }
+        }
+
         // 创建任务记录
         OutfitPlan plan = new OutfitPlan();
         plan.setTaskId(UUID.randomUUID().toString());

@@ -18,7 +18,7 @@ import com.smartfitout.pojo.dto.PageDTO;
 import com.smartfitout.pojo.entity.Clothes;
 import com.smartfitout.pojo.vo.ClothesVO;
 import com.smartfitout.service.ClothesService;
-import com.smartfitout.service.ClothesRagService;
+import com.smartfitout.aiservice.ClothesRagService;
 import com.smartfitout.mapper.ClothesMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;

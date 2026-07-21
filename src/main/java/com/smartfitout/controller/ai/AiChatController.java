@@ -1,14 +1,16 @@
 package com.smartfitout.controller.ai;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.smartfitout.common.enums.ChatEventTypeEnum;
 import com.smartfitout.common.result.Result;
 import com.smartfitout.common.util.UserContext;
 import com.smartfitout.pojo.dto.ChatMemoryDTO;
 import com.smartfitout.pojo.entity.AiChatHistory;
 import com.smartfitout.pojo.vo.ChatEventVO;
-import com.smartfitout.service.AiChatHistoryService;
-import com.smartfitout.service.AiChatService;
+import com.smartfitout.pojo.vo.ConversationVO;
+import com.smartfitout.aiservice.AiChatHistoryService;
+import com.smartfitout.aiservice.AiChatService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -50,18 +52,52 @@ public class AiChatController {
         return streamFlux;
     }
 
-    //查询当前用户的对话历史列表
+    /**
+     * 查询当前用户的对话历史（分页）
+     * 前端 AiChat.vue 调用，支持 page/limit 参数
+     */
     @GetMapping(value = "/history", produces = "application/json;charset=UTF-8")
-    public Result<List<AiChatHistory>> getChatHistory() {
+    public Result<Page<AiChatHistory>> getChatHistory(
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "50") int limit) {
         Long userId = UserContext.getUserId();
         if (userId == null) {
             return Result.fail("未登录");
         }
-        List<AiChatHistory> list = aiChatHistoryService.list(
+        Page<AiChatHistory> result = aiChatHistoryService.page(
+                new Page<>(page, limit),
                 new LambdaQueryWrapper<AiChatHistory>()
                         .eq(AiChatHistory::getUserId, userId)
                         .orderByDesc(AiChatHistory::getCreatedAt)
         );
+        return Result.ok(result);
+    }
+
+    /**
+     * 获取当前用户的会话列表（按 conversationId 分组）
+     * 前端对话列表展示用
+     */
+    @GetMapping(value = "/conversations", produces = "application/json;charset=UTF-8")
+    public Result<List<ConversationVO>> getConversationList() {
+        Long userId = UserContext.getUserId();
+        if (userId == null) {
+            return Result.fail("未登录");
+        }
+        List<ConversationVO> list = aiChatHistoryService.getConversationList(userId);
         return Result.ok(list);
+    }
+
+    /**
+     * 删除指定会话（DB 历史 + Redis 记忆）
+     * 前端删除对话用
+     */
+    @DeleteMapping(value = "/conversation/{conversationId}")
+    public Result deleteConversation(@PathVariable String conversationId) {
+        Long userId = UserContext.getUserId();
+        if (userId == null) {
+            return Result.fail("未登录");
+        }
+        boolean ok = aiChatHistoryService.deleteConversation(conversationId, userId);
+        return ok ? Result.ok() : Result.fail("会话不存在或无权删除");
     }
 }

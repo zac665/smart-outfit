@@ -1,4 +1,4 @@
-package com.smartfitout.service.function;
+package com.smartfitout.aiservice.function;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;

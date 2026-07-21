@@ -4,7 +4,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.smartfitout.common.result.Result;
 import com.smartfitout.common.util.UserContext;
 import com.smartfitout.pojo.entity.OutfitPlan;
-import com.smartfitout.service.OutfitPlanService;
+import com.smartfitout.aiservice.OutfitPlanService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
@@ -28,14 +28,15 @@ public class AiPlanController {
 
     /**
      * 创建穿搭计划异步任务
-     * Body: { "type": "week_plan|daily|date|custom" }
+     * Body: { "type": "week_plan|daily|date|custom", "retryTaskId": "可选，重新生成时传入旧任务ID" }
      */
     @PostMapping("/create")
     public Result<OutfitPlan> createPlan(@RequestBody Map<String, String> body) {
         try {
             String type = body.getOrDefault("type", "week_plan");
+            String retryTaskId = body.get("retryTaskId");
             Long userId = UserContext.getUserId();
-            OutfitPlan plan = outfitPlanService.createPlan(type, userId);
+            OutfitPlan plan = outfitPlanService.createPlan(type, userId, retryTaskId);
             return Result.ok(plan);
         } catch (Exception e) {
             log.error("创建穿搭计划失败", e);
