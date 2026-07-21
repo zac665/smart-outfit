@@ -1,149 +1,164 @@
 package com.smartfitout.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
-import com.smartfitout.common.util.AiUtil;
-import com.smartfitout.mapper.ClothesMapper;
+import com.smartfitout.common.util.UserContext;
 import com.smartfitout.mapper.OutfitPlanMapper;
-import com.smartfitout.mapper.UserMapper;
-import com.smartfitout.pojo.dto.PageDTO;
 import com.smartfitout.pojo.entity.Clothes;
 import com.smartfitout.pojo.entity.OutfitPlan;
-import com.smartfitout.pojo.entity.User;
-import com.smartfitout.pojo.vo.PlanVO;
+import com.smartfitout.service.ClothesService;
 import com.smartfitout.service.OutfitPlanService;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.stereotype.Service;
-import org.springframework.util.StringUtils;
 
-import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executor;
+import java.util.stream.Collectors;
 
-/**
- * 穿搭计划任务服务实现
- * 创建任务后提交到线程池异步调用大模型生成内容，前端轮询 /ai/plan/{taskId} 获取结果
- *
- * 注意：本类使用显式构造器（而非 @RequiredArgsConstructor），
- * 以确保 @Qualifier("aiTaskExecutor") 正确作用到 Executor 参数
- * （项目可能存在多个 Executor Bean，如 Spring 自带的 applicationTaskExecutor）。
- */
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitPlan>
         implements OutfitPlanService {
 
     private final ChatClient chatClient;
-    private final AiUtil aiUtil;
-    private final ClothesMapper clothesMapper;
-    private final UserMapper userMapper;
-    private final Executor aiTaskExecutor;
-
-    public OutfitPlanServiceImpl(ChatClient chatClient,
-                                 AiUtil aiUtil,
-                                 ClothesMapper clothesMapper,
-                                 UserMapper userMapper,
-                                 @Qualifier("aiTaskExecutor") Executor aiTaskExecutor) {
-        this.chatClient = chatClient;
-        this.aiUtil = aiUtil;
-        this.clothesMapper = clothesMapper;
-        this.userMapper = userMapper;
-        this.aiTaskExecutor = aiTaskExecutor;
-    }
+    private final ClothesService clothesService;
 
     @Override
-    public String createPlan(String type, String retryTaskId, Long userId) {
-        OutfitPlan plan;
-        // 重新生成：复用原任务记录
-        if (StringUtils.hasText(retryTaskId)) {
-            plan = getBaseMapper().selectOne(
-                    new QueryWrapper<OutfitPlan>().eq("task_id", retryTaskId).eq("user_id", userId));
-            if (plan != null) {
-                plan.setStatus("processing");
-                plan.setContent(null);
-                plan.setErrorMsg(null);
-                plan.setUpdatedAt(new Date());
-                getBaseMapper().updateById(plan);
-                generateAsync(plan);
-                return plan.getTaskId();
-            }
-        }
-        // 新建任务
-        plan = new OutfitPlan();
+    public OutfitPlan createPlan(String type, Long userId) {
+        // 创建任务记录
+        OutfitPlan plan = new OutfitPlan();
+        plan.setTaskId(UUID.randomUUID().toString());
         plan.setUserId(userId);
-        plan.setTaskId(UUID.randomUUID().toString().replace("-", ""));
         plan.setType(type);
         plan.setStatus("processing");
         plan.setCreatedAt(new Date());
         plan.setUpdatedAt(new Date());
-        getBaseMapper().insert(plan);
-        generateAsync(plan);
-        return plan.getTaskId();
+        save(plan);
+
+        // 异步执行 AI 生成任务
+        CompletableFuture.runAsync(() -> generatePlan(plan));
+
+        return plan;
     }
 
     @Override
-    public OutfitPlan getByTaskId(String taskId, Long userId) {
-        return getBaseMapper().selectOne(
-                new QueryWrapper<OutfitPlan>().eq("task_id", taskId).eq("user_id", userId));
+    public OutfitPlan getTaskStatus(String taskId) {
+        return lambdaQuery()
+                .eq(OutfitPlan::getTaskId, taskId)
+                .eq(OutfitPlan::getUserId, UserContext.getUserId())
+                .one();
     }
 
     @Override
-    public PageDTO<PlanVO> listPlans(int page, int limit, Long userId) {
-        Page<OutfitPlan> mpPage = Page.of(page, limit);
-        getBaseMapper().selectPage(mpPage,
-                new QueryWrapper<OutfitPlan>().eq("user_id", userId).orderByDesc("created_at"));
-
-        List<PlanVO> vos = new ArrayList<>();
-        for (OutfitPlan p : mpPage.getRecords()) {
-            PlanVO v = new PlanVO();
-            v.setTaskId(p.getTaskId());
-            v.setType(p.getType());
-            v.setStatus(p.getStatus());
-            v.setContent(p.getContent());
-            v.setErrorMsg(p.getErrorMsg());
-            v.setCreateTime(p.getCreatedAt());
-            vos.add(v);
-        }
-        PageDTO<PlanVO> dto = new PageDTO<>();
-        dto.setTotal(mpPage.getTotal());
-        dto.setPages(mpPage.getPages());
-        dto.setList(vos);
-        return dto;
+    public Page<OutfitPlan> getPlanPage(Long userId, int page, int limit) {
+        return lambdaQuery()
+                .eq(OutfitPlan::getUserId, userId)
+                .orderByDesc(OutfitPlan::getCreatedAt)
+                .page(new Page<>(page, limit));
     }
 
-    /** 异步生成穿搭方案内容 */
-    private void generateAsync(OutfitPlan plan) {
-        CompletableFuture.runAsync(() -> {
-            try {
-                User user = userMapper.selectById(plan.getUserId());
-                List<Clothes> clothes = clothesMapper.selectList(
-                        new QueryWrapper<Clothes>().eq("user_id", plan.getUserId()));
-                String context = aiUtil.buildRagContext(clothes, user);
-                String prompt = aiUtil.buildPlanPrompt(plan.getType(), context);
-                String content = chatClient.prompt()
-                        .system(aiUtil.buildSystemPrompt())
-                        .user(prompt)
-                        .call()
-                        .content();
+    /**
+     * 异步执行 AI 生成穿搭计划
+     */
+    private void generatePlan(OutfitPlan plan) {
+        try {
+            // 获取用户衣柜摘要
+            String wardrobeContext = buildWardrobeContext(plan.getUserId());
 
-                plan.setContent(content);
-                plan.setStatus("completed");
-                plan.setTokenUsed(Math.max(1, content == null ? 0 : content.length()));
-                plan.setUpdatedAt(new Date());
-                getBaseMapper().updateById(plan);
-            } catch (Exception e) {
-                log.error("穿搭计划生成失败 taskId={}", plan.getTaskId(), e);
-                plan.setStatus("failed");
-                plan.setErrorMsg(e.getMessage());
-                plan.setUpdatedAt(new Date());
-                getBaseMapper().updateById(plan);
+            // 根据类型构建 prompt
+            String prompt = buildPrompt(plan.getType(), wardrobeContext);
+
+            // 调用 AI 生成完整方案
+            ChatResponse response = chatClient.prompt()
+                    .user(prompt)
+                    .call()
+                    .chatResponse();
+
+            String content = response.getResult().getOutput().getText();
+            int tokenUsed = 0;
+            if (response.getMetadata() != null && response.getMetadata().getUsage() != null) {
+                tokenUsed = (int) response.getMetadata().getUsage().getTotalTokens();
             }
-        }, aiTaskExecutor);
+
+            // 更新任务状态
+            plan.setStatus("completed");
+            plan.setContent(content);
+            plan.setTokenUsed(tokenUsed);
+            plan.setUpdatedAt(new Date());
+            updateById(plan);
+
+            log.info("穿搭计划生成成功: taskId={}, type={}", plan.getTaskId(), plan.getType());
+        } catch (Exception e) {
+            log.error("穿搭计划生成失败: taskId={}", plan.getTaskId(), e);
+            plan.setStatus("failed");
+            plan.setErrorMsg(e.getMessage());
+            plan.setUpdatedAt(new Date());
+            updateById(plan);
+        }
+    }
+
+    /**
+     * 构建用户衣柜上下文
+     */
+    private String buildWardrobeContext(Long userId) {
+        List<Clothes> clothes = clothesService.lambdaQuery()
+                .eq(Clothes::getUserId, userId)
+                .list();
+
+        if (clothes.isEmpty()) return "用户衣柜暂无数据，请添加衣物。";
+
+        String wardrobeList = clothes.stream()
+                .map(c -> {
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("- ").append(c.getName());
+                    if (c.getCategory() != null) sb.append("(").append(c.getCategory()).append(")");
+                    if (c.getColor() != null) sb.append(" 颜色:").append(c.getColor());
+                    if (c.getSeason() != null) sb.append(" 季节:").append(c.getSeason());
+                    if (c.getImage() != null) sb.append(" 图片:").append(c.getImage());
+                    return sb.toString();
+                })
+                .collect(Collectors.joining("\n"));
+
+        return "用户衣柜共 " + clothes.size() + " 件衣物：\n" + wardrobeList;
+    }
+
+    /**
+     * 根据方案类型构建 prompt
+     */
+    private String buildPrompt(String type, String wardrobeContext) {
+        String typeDesc;
+        switch (type) {
+            case "week_plan":
+                typeDesc = "请生成一份七日穿搭计划表，每天一套完整搭配方案，包含上衣、下装、鞋子、配饰。";
+                break;
+            case "daily":
+                typeDesc = "请为今天推荐一套完整的穿搭方案，包含上衣、下装、鞋子、配饰，并说明搭配理由。";
+                break;
+            case "date":
+                typeDesc = "请推荐一套精致的约会穿搭方案，注重细节和整体氛围感，并说明搭配理由。";
+                break;
+            case "custom":
+            default:
+                typeDesc = "请根据用户衣柜生成一份个性化的穿搭方案建议，包含多套搭配组合。";
+                break;
+        }
+
+        return String.format(
+                "你是一位专业的穿搭顾问。%s\n\n" +
+                "参考以下用户衣柜信息：\n%s\n\n" +
+                "要求：\n" +
+                "1. 使用 Markdown 格式输出，结构清晰\n" +
+                "2. 每套搭配具体指明衣物名称\n" +
+                "3. 说明搭配理由和适用场景\n" +
+                "4. 如果衣柜衣物不足，可建议补充购买方向\n" +
+                "5. 推荐衣柜中的具体衣物时，使用 ![衣物名](图片URL) 格式展示图片",
+                typeDesc, wardrobeContext
+        );
     }
 }

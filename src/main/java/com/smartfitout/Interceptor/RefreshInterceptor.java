@@ -44,6 +44,8 @@ public class RefreshInterceptor implements HandlerInterceptor {
             }
             String accessToken = jwtUtil.generateAccessToken(userId, user.getPhone(), user.getRole());
             response.setHeader("X-New-Token", accessToken);
+            // 同时存入 request attribute，供 SSE 流式接口读取
+            request.setAttribute("X-New-Token", accessToken);
         }
         return true;
     }

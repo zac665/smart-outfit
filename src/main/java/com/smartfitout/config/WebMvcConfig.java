@@ -1,10 +1,12 @@
 package com.smartfitout.config;
 
 import com.smartfitout.Interceptor.JwtInterceptor;
+import com.smartfitout.Interceptor.RateLimitInterceptor;
 import com.smartfitout.Interceptor.RefreshInterceptor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.web.servlet.config.annotation.AsyncSupportConfigurer;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.ResourceHandlerRegistry;
@@ -16,6 +18,12 @@ public class WebMvcConfig implements WebMvcConfigurer {
 
     @Value("${upload.avatar-dir}")
     private String avatarDir;
+
+    @Override
+    public void configureAsyncSupport(AsyncSupportConfigurer configurer) {
+        // SSE 流式响应需要更长的超时时间，-1 表示无限制
+        configurer.setDefaultTimeout(-1);
+    }
 
     @Override
     public void addCorsMappings(CorsRegistry registry) {
@@ -30,9 +38,14 @@ public class WebMvcConfig implements WebMvcConfigurer {
 
     private final JwtInterceptor jwtInterceptor;
     private final RefreshInterceptor refreshInterceptor;
-    public WebMvcConfig(JwtInterceptor jwtInterceptor, RefreshInterceptor refreshInterceptor) {
+    private final RateLimitInterceptor rateLimitInterceptor;
+
+    public WebMvcConfig(JwtInterceptor jwtInterceptor,
+                        RefreshInterceptor refreshInterceptor,
+                        RateLimitInterceptor rateLimitInterceptor) {
         this.jwtInterceptor = jwtInterceptor;
         this.refreshInterceptor = refreshInterceptor;
+        this.rateLimitInterceptor = rateLimitInterceptor;
     }
 
     @Override
@@ -50,8 +63,7 @@ public class WebMvcConfig implements WebMvcConfigurer {
                 .excludePathPatterns("/user/login",
                         "/user/register",
                         "/user/refresh",
-                        "/uploads/**",
-                        "/ai/chat/stream")
+                        "/uploads/**")
                 .addPathPatterns("/**");
 
         // RefreshInterceptor 后执行：依赖 UserContext 中的 userId
@@ -60,8 +72,12 @@ public class WebMvcConfig implements WebMvcConfigurer {
                 .excludePathPatterns("/user/login",
                         "/user/register",
                         "/user/refresh",
-                        "/ai/chat/stream",
                         "/uploads/**")
                 .addPathPatterns("/**");
+
+        log.info("RateLimitInterceptor注册");
+        registry.addInterceptor(rateLimitInterceptor)
+                .addPathPatterns("/ai/chat", "ai/chat/stream",
+                        "ai/chat/memory", "ai/chat/memory/stream");
     }
 }

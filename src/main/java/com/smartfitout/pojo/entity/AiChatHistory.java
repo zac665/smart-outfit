@@ -4,9 +4,10 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
+import lombok.Data;
+
 import java.io.Serializable;
 import java.util.Date;
-import lombok.Data;
 
 /**
  * AI对话历史表
@@ -25,6 +26,12 @@ public class AiChatHistory implements Serializable {
      * 用户ID
      */
     private Long userId;
+
+    /**
+     * 对话ID
+     */
+    @TableField(value = "conversation_id")
+    private String conversationId;
 
     /**
      * 用户发送的消息

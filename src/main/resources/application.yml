@@ -16,8 +16,11 @@ spring:
         options:
           model: qwen3.7-plus
           temperature: 0.8
-          max_tokens: 1024
+          max_tokens: 10240
           multi-model: true
+      embedding:
+        options:
+          model: text-embedding-v3
 
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
