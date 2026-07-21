@@ -32,4 +32,12 @@ public interface OutfitPlanService extends IService<OutfitPlan> {
      * @return 分页结果
      */
     Page<OutfitPlan> getPlanPage(Long userId, int page, int limit);
+
+    /**
+     * 取消正在生成的穿搭计划任务
+     * @param taskId 异步任务ID
+     * @param userId 用户ID
+     * @return 是否取消成功
+     */
+    boolean cancelPlan(String taskId, Long userId);
 }

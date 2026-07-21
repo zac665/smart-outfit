@@ -16,6 +16,7 @@ import java.util.Map;
  * POST /ai/plan/create      创建（或重新生成）异步任务
  * GET  /ai/plan/{taskId}    查询任务状态与内容（前端轮询）
  * GET  /ai/plan/list        分页列表
+ * POST /ai/plan/cancel      取消正在生成的任务
  */
 @RestController
 @RequestMapping("/ai/plan")
@@ -56,6 +57,26 @@ public class AiPlanController {
         } catch (Exception e) {
             log.error("查询任务状态失败", e);
             return Result.fail("查询失败");
+        }
+    }
+
+    /**
+     * 取消（停止）正在生成的穿搭计划任务
+     * Body: { "taskId": "xxx" }
+     */
+    @PostMapping("/cancel")
+    public Result cancelPlan(@RequestBody Map<String, String> body) {
+        try {
+            String taskId = body.get("taskId");
+            Long userId = UserContext.getUserId();
+            if (taskId == null || taskId.isEmpty()) {
+                return Result.fail("taskId 不能为空");
+            }
+            boolean ok = outfitPlanService.cancelPlan(taskId, userId);
+            return ok ? Result.ok() : Result.fail("任务不存在或已结束");
+        } catch (Exception e) {
+            log.error("取消穿搭计划失败", e);
+            return Result.fail("取消失败: " + e.getMessage());
         }
     }
 

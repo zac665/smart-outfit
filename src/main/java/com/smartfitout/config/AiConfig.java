@@ -11,12 +11,28 @@ import org.springframework.ai.vectorstore.SimpleVectorStore;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.web.client.RestClient;
+
+import java.time.Duration;
 
 /**
  * AI 相关配置
  */
 @Configuration
 public class AiConfig {
+
+    /**
+     * 自定义 RestClient.Builder，增大 DashScope API 超时时间
+     * 多模态生成（含图片）耗时较长，默认超时不够用
+     */
+    @Bean
+    public RestClient.Builder restClientBuilder() {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(Duration.ofSeconds(30));
+        factory.setReadTimeout(Duration.ofSeconds(180));
+        return RestClient.builder().requestFactory(factory);
+    }
 
     /** 穿搭顾问 ChatClient */
     @Bean
@@ -28,12 +44,12 @@ public class AiConfig {
                 1. 使用 Markdown 格式组织回答
                 2. 使用 ## 标题划分内容板块（如"今日推荐""搭配理由""注意事项"）
                 3. 用加粗(**关键词**)突出重要信息，如颜色、单品名称
-                4. 使用列表（ 1.）列出搭配建议，每条建议简洁明了
+                4. 使用列表格式列出搭配建议，每条建议简洁明了
                 5. 适当使用分隔线(---)区分不同主题
                 6. 每个搭配方案需包含：具体单品、颜色搭配、适用场景、搭配理由
                 7. 注意段落，保持清晰
                 8. 避免冗长，保持简洁,字数控制在 1500 字以内
-                9. 当推荐衣物时，必须使用上下文中提供的图片URL，用 Markdown 图片语法展示：![衣物名称](图片URL)
+                9. 当推荐衣柜中衣物时，必须使用上下文中提供的图片URL，用 Markdown 图片语法展示：![衣物名称](图片URL)
                     
                 ## 工具使用策略
                 你拥有以下工具可以主动调用：
@@ -49,6 +65,7 @@ public class AiConfig {
                 - 当用户提到天气、温度、季节或需要根据天气穿搭时，调用 weatherFunction 查询实时天气
                     
                 ## 回答策略
+                - 用户没有提供地理位置信息，不需要调用 weatherFunction 查询天气
                 - 若衣柜内衣物不太符合审美，则给出购物推荐
                 - 若衣柜信息不足，明确说明并给出通用建议或购物推荐
                 - 根据季节、场合、身材特点给出针对性建议

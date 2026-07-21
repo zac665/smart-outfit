@@ -18,6 +18,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -28,6 +29,9 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
 
     private final ChatClient chatClient;
     private final ClothesService clothesService;
+
+    /** 正在执行的异步任务，key=taskId */
+    private final ConcurrentHashMap<String, CompletableFuture<?>> runningTasks = new ConcurrentHashMap<>();
 
     @Override
     public OutfitPlan createPlan(String type, Long userId) {
@@ -41,8 +45,9 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
         plan.setUpdatedAt(new Date());
         save(plan);
 
-        // 异步执行 AI 生成任务
-        CompletableFuture.runAsync(() -> generatePlan(plan));
+        // 异步执行 AI 生成任务，保存 Future 引用以支持取消
+        CompletableFuture<Void> future = CompletableFuture.runAsync(() -> generatePlan(plan));
+        runningTasks.put(plan.getTaskId(), future);
 
         return plan;
     }
@@ -63,6 +68,30 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
                 .page(new Page<>(page, limit));
     }
 
+    @Override
+    public boolean cancelPlan(String taskId, Long userId) {
+        // 查询任务，确认归属当前用户且状态为 processing
+        OutfitPlan plan = lambdaQuery()
+                .eq(OutfitPlan::getTaskId, taskId)
+                .eq(OutfitPlan::getUserId, userId)
+                .one();
+        if (plan == null || !"processing".equals(plan.getStatus())) {
+            return false;
+        }
+        // 中断异步线程
+        CompletableFuture<?> future = runningTasks.remove(taskId);
+        if (future != null) {
+            future.cancel(true);
+        }
+        // 更新数据库状态为 cancelled
+        plan.setStatus("cancelled");
+        plan.setErrorMsg("用户已取消生成");
+        plan.setUpdatedAt(new Date());
+        updateById(plan);
+        log.info("穿搭计划已取消: taskId={}", taskId);
+        return true;
+    }
+
     /**
      * 异步执行 AI 生成穿搭计划
      */
@@ -80,6 +109,13 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
                     .call()
                     .chatResponse();
 
+            // 生成完成后，检查是否已被用户取消
+            OutfitPlan current = getById(plan.getId());
+            if (current != null && "cancelled".equals(current.getStatus())) {
+                log.info("任务已被取消，跳过写入结果: taskId={}", plan.getTaskId());
+                return;
+            }
+
             String content = response.getResult().getOutput().getText();
             int tokenUsed = 0;
             if (response.getMetadata() != null && response.getMetadata().getUsage() != null) {
@@ -95,11 +131,19 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
 
             log.info("穿搭计划生成成功: taskId={}, type={}", plan.getTaskId(), plan.getType());
         } catch (Exception e) {
+            // 如果是取消导致的中断，不覆盖 cancelled 状态
+            OutfitPlan current = getById(plan.getId());
+            if (current != null && "cancelled".equals(current.getStatus())) {
+                log.info("任务已被取消，跳过异常处理: taskId={}", plan.getTaskId());
+                return;
+            }
             log.error("穿搭计划生成失败: taskId={}", plan.getTaskId(), e);
             plan.setStatus("failed");
             plan.setErrorMsg(e.getMessage());
             plan.setUpdatedAt(new Date());
             updateById(plan);
+        } finally {
+            runningTasks.remove(plan.getTaskId());
         }
     }
 

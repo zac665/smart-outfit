@@ -16,7 +16,7 @@ spring:
         options:
           model: qwen3.7-plus
           temperature: 0.8
-          max_tokens: 10240
+          max_tokens: 4192
           multi-model: true
       embedding:
         options:
