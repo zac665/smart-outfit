@@ -33,10 +33,11 @@ public interface OutfitPlanService extends IService<OutfitPlan> {
      * 事件顺序：DATA(文本片段) → PARAM(统计，含 taskId/planId) → STOP([DONE])
      * 生成过程与结果会落库到 outfit_plan 表（status: processing → completed/failed）
      * @param type 方案类型：week_plan / daily / date / custom
+     * @param prompt 用户自定义提问内容（仅 custom 类型使用，可为空）
      * @param userId 用户ID
      * @return 事件流
      */
-    Flux<ChatEventVO> streamPlan(String type, Long userId);
+    Flux<ChatEventVO> streamPlan(String type, String prompt, Long userId);
 
     /**
      * 删除穿搭计划（仅限本人）

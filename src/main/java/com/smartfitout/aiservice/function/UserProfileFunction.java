@@ -37,7 +37,15 @@ public class UserProfileFunction implements BiFunction<UserProfileFunction.Reque
         if (user == null) {
             return "未找到用户信息。";
         }
+        return format(user);
+    }
 
+    /**
+     * 将用户档案格式化为可供 prompt 注入的纯文本（与 Function Calling 返回内容一致）。
+     * 供计划生成、AI 对话等需要"确定性注入"个人信息的场景复用，避免依赖模型主动调用函数。
+     */
+    public static String format(User user) {
+        if (user == null) return "";
         StringBuilder sb = new StringBuilder();
         sb.append("用户个人信息：\n");
         if (user.getNickname() != null) sb.append("- 昵称: ").append(user.getNickname()).append("\n");

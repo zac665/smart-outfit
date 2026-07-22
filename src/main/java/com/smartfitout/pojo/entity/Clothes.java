@@ -67,6 +67,11 @@ public class Clothes implements Serializable {
     private String image;
 
     /**
+     * AI 保养建议（落库复用）：生成后保存，再次查看直接展示，无需重新生成
+     */
+    private String careAdvice;
+
+    /**
      * 自定义标签（JSON数组）：["百搭","基础款"]
      * 让 MyBatis-Plus 正确处理 JSON 序列化
      */

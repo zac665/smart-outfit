@@ -35,14 +35,15 @@ public class AiPlanController {
      * 与对话接口体验一致：直接通过 SSE 把 AI 输出逐片推给前端，不再需要前端轮询。
      * 事件顺序：DATA(文本片段) → PARAM(统计，含 taskId/planId) → STOP([DONE])
      * 前端用解析对话流的那套逻辑即可复用。
-     * Body: { "type": "week_plan|daily|date|custom" }
+     * Body: { "type": "week_plan|daily|date|custom", "prompt": "用户自定义提问（仅 custom 类型）" }
      */
     @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ChatEventVO> streamPlan(@RequestBody Map<String, String> body) {
         try {
             String type = body.getOrDefault("type", "week_plan");
+            String prompt = body.get("prompt");
             Long userId = UserContext.getUserId();
-            return outfitPlanService.streamPlan(type, userId);
+            return outfitPlanService.streamPlan(type, prompt, userId);
         } catch (Exception e) {
             log.error("流式生成穿搭计划失败", e);
             return Flux.just(

@@ -8,7 +8,10 @@ import com.smartfitout.mapper.OutfitPlanMapper;
 import com.smartfitout.pojo.entity.Clothes;
 import com.smartfitout.pojo.entity.OutfitPlan;
 import com.smartfitout.pojo.vo.ChatEventVO;
+import com.smartfitout.aiservice.function.UserProfileFunction;
+import com.smartfitout.pojo.entity.User;
 import com.smartfitout.service.ClothesService;
+import com.smartfitout.service.UserService;
 import com.smartfitout.aiservice.OutfitPlanService;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
@@ -39,6 +42,7 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
 
     private final ChatClient chatClient;
     private final ClothesService clothesService;
+    private final UserService userService;
 
     /** 模型调用并发闸：按用户维度限流，与对话接口一致，避免 DashScope 429 */
     private final ConcurrentHashMap<Long, Semaphore> userSemaphores = new ConcurrentHashMap<>();
@@ -111,7 +115,7 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
      * 因此流式结束后该计划会自动出现在计划列表与历史查看里。
      */
     @Override
-    public Flux<ChatEventVO> streamPlan(String type, Long userId) {
+    public Flux<ChatEventVO> streamPlan(String type, String prompt, Long userId) {
         long startTime = System.currentTimeMillis();
         StringBuilder fullContent = new StringBuilder();
         AtomicInteger totalTokens = new AtomicInteger(0);
@@ -147,11 +151,12 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
 
         // 3. 构建上下文与 prompt（复用已有私有方法）
         String wardrobeContext = buildWardrobeContext(userId);
-        String prompt = buildPrompt(type, wardrobeContext);
+        String userProfileContext = buildUserProfileContext(userId);
+        String generatedPrompt = buildPrompt(type, wardrobeContext, userProfileContext, prompt);
 
         // 4. 流式生成：每片文本包装为 DATA 事件，边生成边累积，结束落库
         Flux<ChatEventVO> dataFlux = chatClient.prompt()
-                .user(prompt)
+                .user(generatedPrompt)
                 .stream()
                 .chatResponse()
                 .doOnNext(cr -> Optional.ofNullable(extractTokenCount(cr)).ifPresent(totalTokens::set))
@@ -278,9 +283,23 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
     }
 
     /**
+     * 构建用户个人信息上下文（确定性注入，不依赖模型主动调用 userProfileFunction）
+     */
+    private String buildUserProfileContext(Long userId) {
+        if (userId == null) return "";
+        try {
+            User user = userService.getById(userId);
+            return UserProfileFunction.format(user);
+        } catch (Exception e) {
+            log.warn("查询用户个人信息失败，跳过: {}", e.getMessage());
+            return "";
+        }
+    }
+
+    /**
      * 根据方案类型构建 prompt
      */
-    private String buildPrompt(String type, String wardrobeContext) {
+    private String buildPrompt(String type, String wardrobeContext, String userProfileContext, String prompt) {
         String typeDesc;
         switch (type) {
             case "week_plan":
@@ -298,16 +317,23 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
                 break;
         }
 
+        // 用户自定义提问：作为额外需求/问题拼入 prompt，让 AI 据此作答
+        // 转义 %，避免用户输入（如"100%棉"）被 String.format 当成格式符导致异常
+        String promptSection = StrUtil.isNotBlank(prompt)
+                ? "\n\n用户的额外需求 / 提问：" + prompt.replace("%", "%%")
+                : "";
+
         return String.format(
-                "你是一位专业的穿搭顾问。%s\n\n" +
+                "你是一位专业的穿搭顾问。%s%s\n\n" +
+                "参考以下用户个人信息（用于贴合其身材特征与穿衣偏好）：\n%s\n\n" +
                 "参考以下用户衣柜信息：\n%s\n\n" +
                 "要求：\n" +
                 "1. 使用 Markdown 格式输出，结构清晰\n" +
                 "2. 每套搭配具体指明衣物名称\n" +
-                "3. 说明搭配理由和适用场景\n" +
+                "3. 说明搭配理由和适用场景，并结合用户的身材与偏好给出针对性建议\n" +
                 "4. 如果衣柜衣物不足，可建议补充购买方向\n" +
                 "5. 推荐衣柜中的具体衣物时，使用 ![衣物名](图片URL) 格式展示图片",
-                typeDesc, wardrobeContext
+                typeDesc, promptSection, userProfileContext, wardrobeContext
         );
     }
 }
