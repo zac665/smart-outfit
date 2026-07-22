@@ -169,11 +169,11 @@ public class ClothesServiceImpl extends ServiceImpl<ClothesMapper, Clothes>
         updateById(clothes);
         evictCache(userId);
 
-        // 同步向量索引（更新后重建）
+        // 同步向量索引（仅增量更新单件，避免全量重建导致更新变慢）
         try {
-            clothesRagService.reindexUserClothes(userId);
+            clothesRagService.updateSingleClothesIndex(clothes);
         } catch (Exception e) {
-            // 索引重建失败不影响主流程
+            // 索引更新失败不影响主流程
         }
         return Result.ok();
     }

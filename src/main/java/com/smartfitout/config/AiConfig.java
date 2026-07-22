@@ -15,15 +15,23 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.http.client.reactive.JdkClientHttpConnector;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.reactive.function.client.ExchangeFilterFunction;
+import org.springframework.web.reactive.function.client.WebClientRequestException;
 
 import java.net.http.HttpClient;
 import java.time.Duration;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import reactor.util.retry.Retry;
 
 /**
  * AI 相关配置
  */
 @Configuration
 public class AiConfig {
+
+    private static final Logger log = LoggerFactory.getLogger(AiConfig.class);
 
     /**
      * RestClient 超时配置（全局生效，含 DashScope 非流式调用）
@@ -49,8 +57,28 @@ public class AiConfig {
             HttpClient httpClient = HttpClient.newBuilder()
                     .connectTimeout(Duration.ofSeconds(30))
                     .build();
-            builder.clientConnector(new JdkClientHttpConnector(httpClient));
+            builder.clientConnector(new JdkClientHttpConnector(httpClient))
+                    // 传输层重试：JDK HttpClient 复用被服务端关闭的 keep-alive 连接时，
+                    // 会抛 WebClientRequestException(Connection reset)。重试会在全新连接上重发，
+                    // 对用户无感。仅对连接级异常重试，不重试 4xx/5xx 等业务错误。
+                    .filter(connectionRetryFilter());
         };
+    }
+
+    /**
+     * 连接级异常重试过滤器：仅对 WebClientRequestException（Connection reset / 连接超时等网络层异常）
+     * 退避重试，最多 2 次。重试时 WebClient 会新建连接重发请求，规避 JDK HttpClient keep-alive 连接被
+     * 服务端关闭后复用导致的 Connection reset。不对 4xx/5xx 重试（那些需业务层处理）。
+     */
+    private static ExchangeFilterFunction connectionRetryFilter() {
+        return (request, next) -> next.exchange(request)
+                .retryWhen(Retry.backoff(2, Duration.ofMillis(200))
+                        .maxBackoff(Duration.ofSeconds(2))
+                        .jitter(0.5)
+                        .filter(throwable -> throwable instanceof WebClientRequestException)
+                        .doBeforeRetry(signal -> log.warn(
+                                "[WebClient重试] DashScope 连接异常，准备重试(第{}次): {}",
+                                signal.totalRetries() + 1, signal.failure().getMessage())));
     }
 
     /** 穿搭顾问 ChatClient */
@@ -63,6 +91,7 @@ public class AiConfig {
                 - 每套方案含：单品、配色、场景、理由；推荐 1-2 套
                 - 用 ![衣物名](图片URL) 展示衣柜衣物；字数 ≤ 1200
                 ## 策略
+                - 提供保养建议时不用给出穿搭方案
                 - 未提供地理位置时不查天气；衣柜不足时给通用建议/购物推荐
                 - 结尾给配饰/妆容等小贴士
                 """;

@@ -1,11 +1,13 @@
 package com.smartfitout.aiservice.impl;
 
+import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
-import com.smartfitout.common.util.UserContext;
+import com.smartfitout.common.enums.ChatEventTypeEnum;
 import com.smartfitout.mapper.OutfitPlanMapper;
 import com.smartfitout.pojo.entity.Clothes;
 import com.smartfitout.pojo.entity.OutfitPlan;
+import com.smartfitout.pojo.vo.ChatEventVO;
 import com.smartfitout.service.ClothesService;
 import com.smartfitout.aiservice.OutfitPlanService;
 import jakarta.annotation.PostConstruct;
@@ -14,12 +16,19 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.stereotype.Service;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.SignalType;
 
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -31,12 +40,12 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
     private final ChatClient chatClient;
     private final ClothesService clothesService;
 
-    /** 正在执行的异步任务，key=taskId */
-    private final ConcurrentHashMap<String, CompletableFuture<?>> runningTasks = new ConcurrentHashMap<>();
+    /** 模型调用并发闸：按用户维度限流，与对话接口一致，避免 DashScope 429 */
+    private final ConcurrentHashMap<Long, Semaphore> userSemaphores = new ConcurrentHashMap<>();
 
     /**
      * 启动恢复：服务重启后，将所有 DB 中仍为 processing 状态的任务标记为 failed。
-     * 因为 runningTasks 是 JVM 内存，重启后丢失，这些任务实际已中断无法完成。
+     * 流式生成随进程终止，重启后这些任务实际已中断无法完成，需标记以便用户重试。
      */
     @PostConstruct
     public void recoverStuckTasks() {
@@ -51,50 +60,6 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
             plan.setUpdatedAt(new Date());
             updateById(plan);
         }
-    }
-
-    @Override
-    public OutfitPlan createPlan(String type, Long userId, String retryTaskId) {
-        // 重新生成：将旧任务标记为 cancelled（仅当旧任务存在且属于当前用户）
-        if (retryTaskId != null && !retryTaskId.isEmpty()) {
-            OutfitPlan oldPlan = lambdaQuery()
-                    .eq(OutfitPlan::getTaskId, retryTaskId)
-                    .eq(OutfitPlan::getUserId, userId)
-                    .one();
-            if (oldPlan != null && "processing".equals(oldPlan.getStatus())) {
-                // 旧任务还在生成中，先取消
-                CompletableFuture<?> oldFuture = runningTasks.remove(retryTaskId);
-                if (oldFuture != null) oldFuture.cancel(true);
-                oldPlan.setStatus("cancelled");
-                oldPlan.setErrorMsg("用户重新生成，旧任务已取消");
-                oldPlan.setUpdatedAt(new Date());
-                updateById(oldPlan);
-            }
-        }
-
-        // 创建任务记录
-        OutfitPlan plan = new OutfitPlan();
-        plan.setTaskId(UUID.randomUUID().toString());
-        plan.setUserId(userId);
-        plan.setType(type);
-        plan.setStatus("processing");
-        plan.setCreatedAt(new Date());
-        plan.setUpdatedAt(new Date());
-        save(plan);
-
-        // 异步执行 AI 生成任务，保存 Future 引用以支持取消
-        CompletableFuture<Void> future = CompletableFuture.runAsync(() -> generatePlan(plan));
-        runningTasks.put(plan.getTaskId(), future);
-
-        return plan;
-    }
-
-    @Override
-    public OutfitPlan getTaskStatus(String taskId) {
-        return lambdaQuery()
-                .eq(OutfitPlan::getTaskId, taskId)
-                .eq(OutfitPlan::getUserId, UserContext.getUserId())
-                .one();
     }
 
     @Override
@@ -115,12 +80,7 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
         if (plan == null || !"processing".equals(plan.getStatus())) {
             return false;
         }
-        // 中断异步线程
-        CompletableFuture<?> future = runningTasks.remove(taskId);
-        if (future != null) {
-            future.cancel(true);
-        }
-        // 更新数据库状态为 cancelled
+        // 更新数据库状态为 cancelled（流式停止另由 SSE 断开触发，此处为 nginx 不转发 CANCEL 时的兜底）
         plan.setStatus("cancelled");
         plan.setErrorMsg("用户已取消生成");
         plan.setUpdatedAt(new Date());
@@ -129,59 +89,167 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
         return true;
     }
 
-    /**
-     * 异步执行 AI 生成穿搭计划
-     */
-    private void generatePlan(OutfitPlan plan) {
-        try {
-            // 获取用户衣柜摘要
-            String wardrobeContext = buildWardrobeContext(plan.getUserId());
-
-            // 根据类型构建 prompt
-            String prompt = buildPrompt(plan.getType(), wardrobeContext);
-
-            // 调用 AI 生成完整方案
-            ChatResponse response = chatClient.prompt()
-                    .user(prompt)
-                    .call()
-                    .chatResponse();
-
-            // 生成完成后，检查是否已被用户取消
-            OutfitPlan current = getById(plan.getId());
-            if (current != null && "cancelled".equals(current.getStatus())) {
-                log.info("任务已被取消，跳过写入结果: taskId={}", plan.getTaskId());
-                return;
-            }
-
-            String content = response.getResult().getOutput().getText();
-            int tokenUsed = 0;
-            if (response.getMetadata() != null && response.getMetadata().getUsage() != null) {
-                tokenUsed = (int) response.getMetadata().getUsage().getTotalTokens();
-            }
-
-            // 更新任务状态
-            plan.setStatus("completed");
-            plan.setContent(content);
-            plan.setTokenUsed(tokenUsed);
-            plan.setUpdatedAt(new Date());
-            updateById(plan);
-
-            log.info("穿搭计划生成成功: taskId={}, type={}", plan.getTaskId(), plan.getType());
-        } catch (Exception e) {
-            // 如果是取消导致的中断，不覆盖 cancelled 状态
-            OutfitPlan current = getById(plan.getId());
-            if (current != null && "cancelled".equals(current.getStatus())) {
-                log.info("任务已被取消，跳过异常处理: taskId={}", plan.getTaskId());
-                return;
-            }
-            log.error("穿搭计划生成失败: taskId={}", plan.getTaskId(), e);
-            plan.setStatus("failed");
-            plan.setErrorMsg(e.getMessage());
-            plan.setUpdatedAt(new Date());
-            updateById(plan);
-        } finally {
-            runningTasks.remove(plan.getTaskId());
+    @Override
+    public boolean deletePlan(Long id, Long userId) {
+        // 校验归属：仅能删除本人计划
+        OutfitPlan plan = lambdaQuery()
+                .eq(OutfitPlan::getId, id)
+                .eq(OutfitPlan::getUserId, userId)
+                .one();
+        if (plan == null) {
+            return false;
         }
+        // 若计划正在流式生成（processing），删除行后其落库步骤会因记录不存在而静默跳过，无副作用
+        removeById(id);
+        log.info("穿搭计划已删除: id={}, taskId={}", id, plan.getTaskId());
+        return true;
+    }
+
+    /**
+     * 流式生成穿搭计划，直接通过 SSE 把 AI 输出推给前端（体验与对话接口一致，无需轮询）。
+     * 生成过程与最终结果都会落库到 outfit_plan 表：status 由 processing → completed / failed，
+     * 因此流式结束后该计划会自动出现在计划列表与历史查看里。
+     */
+    @Override
+    public Flux<ChatEventVO> streamPlan(String type, Long userId) {
+        long startTime = System.currentTimeMillis();
+        StringBuilder fullContent = new StringBuilder();
+        AtomicInteger totalTokens = new AtomicInteger(0);
+
+        // 1. 预先创建计划记录（status=processing）；流结束（成功/失败）再更新
+        OutfitPlan plan = new OutfitPlan();
+        plan.setTaskId(UUID.randomUUID().toString());
+        plan.setUserId(userId);
+        plan.setType(type);
+        plan.setStatus("processing");
+        plan.setCreatedAt(new Date());
+        plan.setUpdatedAt(new Date());
+        save(plan);
+
+        // 2. 并发闸：同一用户串行化模型调用，最多等 15s，抢不到返回繁忙提示避免砸限流端点
+        Long slotKey = userId != null ? userId : 0L;
+        Semaphore userSlot = userSemaphores.computeIfAbsent(slotKey, k -> new Semaphore(1));
+        boolean slotAcquired;
+        try {
+            slotAcquired = userSlot.tryAcquire(15, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            slotAcquired = false;
+        }
+        if (!slotAcquired) {
+            log.warn("[计划并发闸] 等待15s未获取到模型调用槽位，返回繁忙提示。userId={}", userId);
+            return Flux.just(
+                    dataEvent("您上一条请求还在处理中，请稍候片刻再试～"),
+                    statsEvent(0, elapsedMs(startTime), plan),
+                    stopEvent()
+            );
+        }
+
+        // 3. 构建上下文与 prompt（复用已有私有方法）
+        String wardrobeContext = buildWardrobeContext(userId);
+        String prompt = buildPrompt(type, wardrobeContext);
+
+        // 4. 流式生成：每片文本包装为 DATA 事件，边生成边累积，结束落库
+        Flux<ChatEventVO> dataFlux = chatClient.prompt()
+                .user(prompt)
+                .stream()
+                .chatResponse()
+                .doOnNext(cr -> Optional.ofNullable(extractTokenCount(cr)).ifPresent(totalTokens::set))
+                .map(cr -> Optional.ofNullable(cr.getResult()).map(r -> r.getOutput().getText()).orElse(null))
+                .filter(StrUtil::isNotBlank)
+                .doOnNext(fullContent::append)
+                .map(OutfitPlanServiceImpl::dataEvent)
+                .doOnComplete(() -> {
+                    plan.setStatus("completed");
+                    plan.setContent(fullContent.toString());
+                    plan.setTokenUsed(totalTokens.get());
+                    plan.setUpdatedAt(new Date());
+                    updateById(plan);
+                    log.info("穿搭计划流式生成成功: taskId={}, type={}", plan.getTaskId(), plan.getType());
+                })
+                .onErrorResume(error -> {
+                    String errMsg = error.getMessage() != null ? error.getMessage() : "";
+                    plan.setStatus("failed");
+                    plan.setErrorMsg(errMsg);
+                    plan.setUpdatedAt(new Date());
+                    updateById(plan);
+                    log.error("穿搭计划流式生成失败: taskId={}, msg={}", plan.getTaskId(), errMsg, error);
+                    if (errMsg.contains("Timeout") || errMsg.contains("timeout")) {
+                        return Flux.just(dataEvent("抱歉，AI 顾问思考时间过长，请稍后再试～"));
+                    } else if (errMsg.contains("429") || errMsg.contains("Rate limit") || errMsg.contains("Throttling")) {
+                        return Flux.just(dataEvent("当前咨询人数较多，AI 顾问忙不过来啦，稍后再试～"));
+                    }
+                    return Flux.just(dataEvent("AI 顾问遇到了一点问题，请稍后再试～"));
+                })
+                // 流终止时释放并发闸槽位；若为用户主动停止（断开连接 → CANCEL 信号），
+                // 把计划状态由 processing 置为 cancelled，否则会一直卡在"生成中"
+                .doFinally(sig -> {
+                    userSlot.release();
+                    if (sig == SignalType.CANCEL) {
+                        OutfitPlan current = getById(plan.getId());
+                        if (current != null
+                                && ("processing".equals(current.getStatus())
+                                    || "completed".equals(current.getStatus()))) {
+                            current.setStatus("cancelled");
+                            current.setErrorMsg("用户已停止生成");
+                            current.setUpdatedAt(new Date());
+                            updateById(current);
+                            log.info("穿搭计划被用户停止，标记 cancelled: taskId={}", plan.getTaskId());
+                        }
+                    }
+                });
+
+        // 5. 结束追加 PARAM(统计，含 taskId/planId) 事件 + STOP 事件（defer 保证读到最终累计值）
+        Flux<ChatEventVO> tailFlux = Flux.defer(() -> Flux.just(
+                statsEvent(totalTokens.get(), elapsedMs(startTime), plan),
+                stopEvent()
+        ));
+
+        return Flux.concat(dataFlux, tailFlux);
+    }
+
+    /** 数据事件：一段流式文本 */
+    private static ChatEventVO dataEvent(String text) {
+        return ChatEventVO.builder()
+                .eventType(ChatEventTypeEnum.DATA.getValue())
+                .eventData(text)
+                .build();
+    }
+
+    /** 参数事件：token 数、耗时统计；附带 taskId/planId 便于前端定位落库记录 */
+    private static ChatEventVO statsEvent(int tokenCount, long durationMs, OutfitPlan plan) {
+        Map<String, Object> data = new HashMap<>();
+        data.put("tokenCount", tokenCount);
+        data.put("durationMs", durationMs);
+        if (plan != null) {
+            data.put("taskId", plan.getTaskId());
+            data.put("planId", plan.getId());
+        }
+        return ChatEventVO.builder()
+                .eventType(ChatEventTypeEnum.PARAM.getValue())
+                .eventData(data)
+                .build();
+    }
+
+    /** 停止事件：通知前端本轮生成结束 */
+    private static ChatEventVO stopEvent() {
+        return ChatEventVO.builder()
+                .eventType(ChatEventTypeEnum.STOP.getValue())
+                .eventData("[DONE]")
+                .build();
+    }
+
+    /** 提取总 token 数（无用量信息返回 null） */
+    private static Integer extractTokenCount(ChatResponse cr) {
+        return Optional.ofNullable(cr.getMetadata())
+                .map(m -> m.getUsage())
+                .map(u -> u.getTotalTokens())
+                .orElse(null);
+    }
+
+    /** 当前已耗时（毫秒） */
+    private static long elapsedMs(long startTime) {
+        return System.currentTimeMillis() - startTime;
     }
 
     /**

@@ -1,22 +1,26 @@
 package com.smartfitout.controller.ai;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.smartfitout.common.enums.ChatEventTypeEnum;
 import com.smartfitout.common.result.Result;
 import com.smartfitout.common.util.UserContext;
 import com.smartfitout.pojo.entity.OutfitPlan;
+import com.smartfitout.pojo.vo.ChatEventVO;
 import com.smartfitout.aiservice.OutfitPlanService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
+import reactor.core.publisher.Flux;
 
 import java.util.Map;
 
 /**
  * 穿搭计划任务接口
- * POST /ai/plan/create      创建（或重新生成）异步任务
- * GET  /ai/plan/{taskId}    查询任务状态与内容（前端轮询）
- * GET  /ai/plan/list        分页列表
- * POST /ai/plan/cancel      取消正在生成的任务
+ * POST /ai/plan/stream    流式生成（推荐，与对话接口体验一致，SSE 直出，无需轮询）
+ * GET  /ai/plan/list       分页列表
+ * POST /ai/plan/cancel     取消（停止）正在生成的任务（前端"停止生成"按钮依赖此接口）
+ * DELETE /ai/plan/{id}     删除指定计划（仅限本人）
  */
 @RestController
 @RequestMapping("/ai/plan")
@@ -27,37 +31,30 @@ public class AiPlanController {
     private final OutfitPlanService outfitPlanService;
 
     /**
-     * 创建穿搭计划异步任务
-     * Body: { "type": "week_plan|daily|date|custom", "retryTaskId": "可选，重新生成时传入旧任务ID" }
+     * 流式生成穿搭计划（推荐）
+     * 与对话接口体验一致：直接通过 SSE 把 AI 输出逐片推给前端，不再需要前端轮询。
+     * 事件顺序：DATA(文本片段) → PARAM(统计，含 taskId/planId) → STOP([DONE])
+     * 前端用解析对话流的那套逻辑即可复用。
+     * Body: { "type": "week_plan|daily|date|custom" }
      */
-    @PostMapping("/create")
-    public Result<OutfitPlan> createPlan(@RequestBody Map<String, String> body) {
+    @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public Flux<ChatEventVO> streamPlan(@RequestBody Map<String, String> body) {
         try {
             String type = body.getOrDefault("type", "week_plan");
-            String retryTaskId = body.get("retryTaskId");
             Long userId = UserContext.getUserId();
-            OutfitPlan plan = outfitPlanService.createPlan(type, userId, retryTaskId);
-            return Result.ok(plan);
+            return outfitPlanService.streamPlan(type, userId);
         } catch (Exception e) {
-            log.error("创建穿搭计划失败", e);
-            return Result.fail("创建失败: " + e.getMessage());
-        }
-    }
-
-    /**
-     * 查询任务状态（前端轮询）
-     */
-    @GetMapping("/{taskId}")
-    public Result<OutfitPlan> getTaskStatus(@PathVariable String taskId) {
-        try {
-            OutfitPlan plan = outfitPlanService.getTaskStatus(taskId);
-            if (plan == null) {
-                return Result.fail("任务不存在");
-            }
-            return Result.ok(plan);
-        } catch (Exception e) {
-            log.error("查询任务状态失败", e);
-            return Result.fail("查询失败");
+            log.error("流式生成穿搭计划失败", e);
+            return Flux.just(
+                    ChatEventVO.builder()
+                            .eventType(ChatEventTypeEnum.DATA.getValue())
+                            .eventData("生成计划时出现问题，请稍后再试～")
+                            .build(),
+                    ChatEventVO.builder()
+                            .eventType(ChatEventTypeEnum.STOP.getValue())
+                            .eventData("[DONE]")
+                            .build()
+            );
         }
     }
 
@@ -95,6 +92,25 @@ public class AiPlanController {
         } catch (Exception e) {
             log.error("查询计划列表失败", e);
             return Result.fail("查询失败");
+        }
+    }
+
+    /**
+     * 删除穿搭计划（仅限本人）
+     * 路径参数 id 为 outfit_plan 主键
+     */
+    @DeleteMapping("/{id}")
+    public Result deletePlan(@PathVariable Long id) {
+        try {
+            Long userId = UserContext.getUserId();
+            if (id == null) {
+                return Result.fail("计划ID不能为空");
+            }
+            boolean ok = outfitPlanService.deletePlan(id, userId);
+            return ok ? Result.ok() : Result.fail("计划不存在或无权删除");
+        } catch (Exception e) {
+            log.error("删除穿搭计划失败", e);
+            return Result.fail("删除失败: " + e.getMessage());
         }
     }
 }

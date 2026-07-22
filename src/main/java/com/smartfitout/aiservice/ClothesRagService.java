@@ -136,6 +136,24 @@ public class ClothesRagService {
     }
 
     /**
+     * 增量更新单件衣物索引（更新衣物时调用，避免全量重建）
+     * 先按确定性 id 删除旧文档，再写入新文档，等价于单件 upsert；
+     * 相比 reindexUserClothes 的全量重建，embedding 调用由 O(N) 降为 O(1)。
+     */
+    public void updateSingleClothesIndex(Clothes clothes) {
+        try {
+            vectorStore.delete(Collections.singletonList("clothes_" + clothes.getId()));
+        } catch (Exception e) {
+            log.warn("删除旧衣物索引失败，继续写入新索引, clothesId={}: {}", clothes.getId(), e.getMessage());
+        }
+        vectorStore.add(Collections.singletonList(toDocument(clothes)));
+        indexedClothesMap
+                .computeIfAbsent(clothes.getUserId(), k -> new HashSet<>())
+                .add(clothes.getId());
+        syncRedisFromDb(clothes.getUserId());
+    }
+
+    /**
      * 重新索引用户全部衣物（衣物增删改后调用）
      */
     public void reindexUserClothes(Long userId) {
