@@ -120,7 +120,7 @@ public class ClothesRagService {
         indexedClothesMap
                 .computeIfAbsent(clothes.getUserId(), k -> new HashSet<>())
                 .add(clothes.getId());
-        syncRedisFromDb(clothes.getUserId());
+        upsertEntryToRedis(clothes);
     }
 
     /**
@@ -132,7 +132,7 @@ public class ClothesRagService {
         if (indexed != null) {
             indexed.remove(clothesId);
         }
-        syncRedisFromDb(userId);
+        removeEntryFromRedis(clothesId, userId);
     }
 
     /**
@@ -150,7 +150,7 @@ public class ClothesRagService {
         indexedClothesMap
                 .computeIfAbsent(clothes.getUserId(), k -> new HashSet<>())
                 .add(clothes.getId());
-        syncRedisFromDb(clothes.getUserId());
+        upsertEntryToRedis(clothes);
     }
 
     /**
@@ -211,12 +211,77 @@ public class ClothesRagService {
         }
     }
 
-    /** 从数据库查询并同步到 Redis（增量索引时调用） */
+    /** 从数据库查询并同步到 Redis（增量索引的降级兜底：仅当 Redis 尚未初始化时调用） */
     private void syncRedisFromDb(Long userId) {
         try {
             saveToRedis(userId, buildDocumentsForUser(userId));
         } catch (Exception e) {
             log.warn("更新 Redis 衣物索引失败, userId={}: {}", userId, e.getMessage());
+        }
+    }
+
+    /**
+     * 增量更新单件衣物对应的 Redis 条目：仅加载现有 DocEntry 列表，替换/新增该条后写回，
+     * 避免每次单件增改都全量读取 DB 并重新序列化全部衣物（DB 查询是最大开销，已从 O(N) 降为 O(1)）。
+     * 仅当 Redis 尚未初始化（key 不存在）时降级为全量同步。
+     */
+    private void upsertEntryToRedis(Clothes clothes) {
+        List<DocEntry> entries = loadEntriesFromRedis(clothes.getUserId());
+        if (entries == null) {
+            syncRedisFromDb(clothes.getUserId());
+            return;
+        }
+        String docId = "clothes_" + clothes.getId();
+        DocEntry entry = new DocEntry(docId, formatClothesText(clothes), buildMetadata(clothes));
+        boolean replaced = false;
+        for (int i = 0; i < entries.size(); i++) {
+            if (docId.equals(entries.get(i).id)) {
+                entries.set(i, entry);
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) {
+            entries.add(entry);
+        }
+        saveEntries(clothes.getUserId(), entries);
+    }
+
+    /** 从 Redis 删除单件衣物的持久化条目（未初始化时降级全量同步） */
+    private void removeEntryFromRedis(Long clothesId, Long userId) {
+        List<DocEntry> entries = loadEntriesFromRedis(userId);
+        if (entries == null) {
+            syncRedisFromDb(userId);
+            return;
+        }
+        String docId = "clothes_" + clothesId;
+        entries.removeIf(e -> docId.equals(e.id));
+        saveEntries(userId, entries);
+    }
+
+    /** 从 Redis 读取 DocEntry 列表；key 不存在返回 null（未初始化），空列表表示已初始化但无衣物 */
+    private List<DocEntry> loadEntriesFromRedis(Long userId) {
+        String key = VECTOR_KEY_PREFIX + userId;
+        try {
+            String json = stringRedisTemplate.opsForValue().get(key);
+            if (json == null) {
+                return null;
+            }
+            return objectMapper.readValue(json, new TypeReference<List<DocEntry>>() {});
+        } catch (Exception e) {
+            log.warn("衣物向量索引从 Redis 读取失败, userId={}: {}", userId, e.getMessage());
+            return null;
+        }
+    }
+
+    /** 将 DocEntry 列表序列化写回 Redis（与 loadFromRedis 同格式、同时长） */
+    private void saveEntries(Long userId, List<DocEntry> entries) {
+        String key = VECTOR_KEY_PREFIX + userId;
+        try {
+            String json = objectMapper.writeValueAsString(entries);
+            stringRedisTemplate.opsForValue().set(key, json, VECTOR_TTL_HOURS, TimeUnit.HOURS);
+        } catch (Exception e) {
+            log.warn("衣物向量索引写入 Redis 失败, userId={}: {}", userId, e.getMessage());
         }
     }
 

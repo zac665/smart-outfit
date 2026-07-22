@@ -169,7 +169,7 @@ public class AiChatService {
 
         // 5. 可缓存请求：流结束后把完整回复写入 Redis 响应缓存（10分钟），避免重复消耗
         if (isCacheable(userId, message, clothesIds, ragContext)) {
-            dataFlux = dataFlux.doOnComplete(() -> setCachedResponse(userId, message, fullContent.toString()));
+            dataFlux = dataFlux.doOnComplete(() -> setCachedResponse(userId, message, fullContent.toString(), totalTokens.get()));
         }
 
         // 6. 流结束后追加 PARAM(参数/统计)事件 + STOP(停止)事件（defer 保证读到最终累计值）
@@ -233,10 +233,10 @@ public class AiChatService {
         }
     }
 
-    private void setCachedResponse(Long userId, String message, String text) {
+    private void setCachedResponse(Long userId, String message, String text, int tokens) {
         if (userId == null || text == null || text.isEmpty()) return;
         try {
-            String json = objectMapper.writeValueAsString(Map.of("text", text, "tokens", 0));
+            String json = objectMapper.writeValueAsString(Map.of("text", text, "tokens", tokens));
             stringRedisTemplate.opsForValue().set(
                     RedisKeyConstant.AI_CHAT_RESPONSE_KEY + userId + ":" + normalize(message),
                     json, RedisTimeConstant.AI_RESP_CACHE_EXPIRE, TimeUnit.SECONDS);
@@ -263,9 +263,9 @@ public class AiChatService {
                 dataEvent(finalText),
                 statsEvent(finalTokens, (int) elapsedMs(startTime)),
                 stopEvent());
-        // 缓存命中仍记录对话历史（token 记为缓存值，便于对账）
-        return flux.doOnComplete(() -> saveHistory(message, finalText, AiConstant.AI_MODEL,
-                conversationId, finalTokens, (int) elapsedMs(startTime), userId));
+        // 缓存命中：直接回放事件序列，不再落库。
+        // 响应缓存按 userId+归一化消息共享，命中时若重复写历史会把同一问题写入不同 conversationId，造成跨会话历史污染。
+        return flux;
     }
 
     private static String normalize(String message) {
@@ -313,8 +313,7 @@ public class AiChatService {
 
         // 2. RAG 增强：搜索穿搭广场相关内容作为搭配分析参考（结果走 Redis 缓存，5分钟）
         try {
-            String keyword = extractSearchKeyword(message);
-            String contentRag = getCachedContentRag(userId, keyword);
+            String contentRag = getCachedContentRag(userId, message);
             if (contentRag != null && !contentRag.isEmpty()) {
                 ctx.append(contentRag);
             }
@@ -342,12 +341,17 @@ public class AiChatService {
         return ctx.length() > 0 ? ctx.toString() : null;
     }
 
-    /** 带 Redis 缓存的穿搭广场内容 RAG 检索：相同 userId+keyword 5 分钟内复用，避免重复检索+注入 */
-    private String getCachedContentRag(Long userId, String keyword) {
+    /**
+     * 带 Redis 缓存的穿搭广场内容 RAG 检索：相同 userId + 完整归一化问题 5 分钟内复用，避免重复检索+注入。
+     * 缓存 key 必须用完整归一化消息，不能用粗粒度 extractSearchKeyword 的前 10 字，
+     * 否则"白衬衫怎么搭"与"白衬衫怎么洗"会共享同一份 RAG 上下文，导致张冠李戴。
+     */
+    private String getCachedContentRag(Long userId, String message) {
+        String keyword = extractSearchKeyword(message);
         if (userId == null) {
             return buildContentRag(keyword);
         }
-        String cacheKey = RedisKeyConstant.AI_RAG_CONTEXT_KEY + userId + ":" + keyword;
+        String cacheKey = RedisKeyConstant.AI_RAG_CONTEXT_KEY + userId + ":" + normalize(message);
         try {
             String cached = stringRedisTemplate.opsForValue().get(cacheKey);
             if (cached != null) {
