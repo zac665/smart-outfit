@@ -8,7 +8,7 @@ import com.smartfitout.mapper.OutfitPlanMapper;
 import com.smartfitout.pojo.entity.Clothes;
 import com.smartfitout.pojo.entity.OutfitPlan;
 import com.smartfitout.pojo.vo.ChatEventVO;
-import com.smartfitout.aiservice.function.UserProfileFunction;
+import com.smartfitout.aiservice.function.AiTools;
 import com.smartfitout.pojo.entity.User;
 import com.smartfitout.service.ClothesService;
 import com.smartfitout.service.UserService;
@@ -310,7 +310,7 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
         if (userId == null) return "";
         try {
             User user = userService.getById(userId);
-            return UserProfileFunction.format(user);
+            return AiTools.formatUserProfile(user);
         } catch (Exception e) {
             log.warn("查询用户个人信息失败，跳过: {}", e.getMessage());
             return "";

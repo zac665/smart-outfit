@@ -45,7 +45,7 @@ logging:
   level:
     org.springframework.ai.chat.client.advisor: debug
     org.springframework.ai.chat.model.MessageAggregator: OFF
-    com.smartoutfit: debug
+    com.smartfitout: debug
 
 redisson:
   single-server-config:

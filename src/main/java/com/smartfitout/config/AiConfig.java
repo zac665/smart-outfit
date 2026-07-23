@@ -1,6 +1,7 @@
 package com.smartfitout.config;
 
 import com.alibaba.cloud.ai.dashscope.chat.DashScopeChatModel;
+import com.smartfitout.aiservice.function.AiTools;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
@@ -15,13 +16,12 @@ import org.springframework.boot.web.reactive.function.client.WebClientCustomizer
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
-import org.springframework.http.client.reactive.JdkClientHttpConnector;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.web.reactive.function.client.ExchangeFilterFunction;
 import org.springframework.web.reactive.function.client.WebClientRequestException;
+import reactor.netty.http.client.HttpClient;
 import reactor.util.retry.Retry;
 
-import java.net.http.HttpClient;
 import java.time.Duration;
 
 /**
@@ -53,13 +53,12 @@ public class AiConfig {
     @Bean
     public WebClientCustomizer webClientCustomizer() {
         return builder -> {
-            HttpClient httpClient = HttpClient.newBuilder()
-                    .connectTimeout(Duration.ofSeconds(30))
-                    .build();
-            builder.clientConnector(new JdkClientHttpConnector(httpClient))
-                    // 传输层重试：JDK HttpClient 复用被服务端关闭的 keep-alive 连接时，
-                    // 会抛 WebClientRequestException(Connection reset)。重试会在全新连接上重发，
-                    // 对用户无感。仅对连接级异常重试，不重试 4xx/5xx 等业务错误。
+            HttpClient httpClient = HttpClient.create()
+                    .option(io.netty.channel.ChannelOption.CONNECT_TIMEOUT_MILLIS, 30_000)
+                    .responseTimeout(Duration.ofSeconds(180));
+            builder.clientConnector(new ReactorClientHttpConnector(httpClient))
+                    // 传输层重试：连接被服务端关闭（Connection reset）时，
+                    // 重试会在全新连接上重发，对用户无感。仅对连接级异常重试，不重试 4xx/5xx 等业务错误。
                     .filter(connectionRetryFilter());
         };
     }
@@ -82,7 +81,7 @@ public class AiConfig {
 
     /** 穿搭顾问 ChatClient */
     @Bean
-    public ChatClient chatClient(DashScopeChatModel model) {
+    public ChatClient chatClient(DashScopeChatModel model, AiTools aiTools) {
         String systemPrompt = """
                 你是「AI 智能穿搭顾问」，根据用户档案、衣柜与偏好给具体穿搭建议，用简体中文回答。
                 ## 格式
@@ -91,12 +90,12 @@ public class AiConfig {
                 - 用 ![衣物名](图片URL) 展示衣柜衣物；字数 ≤ 1200
                 ## 策略
                 - 提供保养建议时不用给出穿搭方案
-                - 查杭州天气；衣柜不足时给通用建议/购物推荐
+                - 衣柜不足时给通用建议/购物推荐
                 - 结尾给配饰/妆容等小贴士
                 """;
         return ChatClient.builder(model)
                 .defaultSystem(systemPrompt)
-                .defaultToolNames("wardrobeFunction", "userProfileFunction", "outfitSquareFunction")
+                .defaultTools(aiTools)
                 .defaultAdvisors(new SimpleLoggerAdvisor())
                 .build();
     }
@@ -108,15 +107,6 @@ public class AiConfig {
                 .chatMemoryRepository(redisChatMemoryRepository)
                 .maxMessages(12) // 最多记忆12条消息
                 .build();
-    }
-
-    /** 单例 RestTemplate（供 WeatherFunction 等函数复用连接池） */
-    @Bean
-    public RestTemplate restTemplate() {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofSeconds(10));
-        factory.setReadTimeout(Duration.ofSeconds(15));
-        return new RestTemplate(factory);
     }
 
     /** 内存向量存储（用于衣柜 RAG 检索） */

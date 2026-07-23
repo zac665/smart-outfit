@@ -13,7 +13,6 @@ import com.smartfitout.aiservice.AiChatHistoryService;
 import com.smartfitout.aiservice.AiChatService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
@@ -32,9 +31,6 @@ public class AiChatController {
 
     @Autowired
     private AiChatHistoryService aiChatHistoryService;
-
-    @Autowired
-    private ChatClient chatClient;
 
     @PostMapping(value = "/memory/stream",produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ChatEventVO> chatStreamWithMemory(@RequestBody ChatMemoryDTO dto, HttpServletRequest request){
@@ -116,16 +112,7 @@ public class AiChatController {
             if (content == null || content.isBlank()) {
                 return Result.fail("内容不能为空");
             }
-            String prompt = "请根据以下穿搭方案内容，生成一句简短的摘要（不超过50个字，不要加引号或标点，直接输出摘要文字）：\n\n"
-                    + content.substring(0, Math.min(content.length(), 1000));
-            String summary = chatClient.prompt()
-                    .user(prompt)
-                    .call()
-                    .content();
-            if (summary != null) {
-                summary = summary.trim().replaceAll("[\"\u201c\u201d\u300a\u300b\n\r]", "");
-                if (summary.length() > 100) summary = summary.substring(0, 100);
-            }
+            String summary = aiChatService.generateSummary(content);
             return Result.ok(summary);
         } catch (Exception e) {
             log.error("生成摘要失败", e);

@@ -77,7 +77,7 @@ public class WebMvcConfig implements WebMvcConfigurer {
 
         log.info("RateLimitInterceptor注册");
         registry.addInterceptor(rateLimitInterceptor)
-                .addPathPatterns("/ai/chat", "ai/chat/stream",
-                        "ai/chat/memory", "ai/chat/memory/stream");
+                .addPathPatterns("/ai/chat", "/ai/chat/stream",
+                        "/ai/chat/memory", "/ai/chat/memory/stream");
     }
 }
