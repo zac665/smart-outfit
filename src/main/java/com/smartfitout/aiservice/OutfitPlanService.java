@@ -22,15 +22,15 @@ public interface OutfitPlanService extends IService<OutfitPlan> {
 
     /**
      * 取消正在生成的穿搭计划任务
-     * @param taskId 异步任务ID
+     * @param id 计划ID
      * @param userId 用户ID
      * @return 是否取消成功
      */
-    boolean cancelPlan(String taskId, Long userId);
+    boolean cancelPlan(Long id, Long userId);
 
     /**
      * 流式生成穿搭计划（SSE，与对话接口体验一致，无需前端轮询）
-     * 事件顺序：DATA(文本片段) → PARAM(统计，含 taskId/planId) → STOP([DONE])
+     * 事件顺序：DATA(文本片段) → PARAM(统计，含 planId) → STOP([DONE])
      * 生成过程与结果会落库到 outfit_plan 表（status: processing → completed/failed）
      * @param type 方案类型：week_plan / daily / date / custom
      * @param prompt 用户自定义提问内容（仅 custom 类型使用，可为空）

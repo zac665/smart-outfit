@@ -27,9 +27,9 @@ public class OutfitPlan implements Serializable {
     private Long userId;
 
     /**
-     * 异步任务ID（UUID）
+     * 方案标题（AI生成）
      */
-    private String taskId;
+    private String title;
 
     /**
      * 方案类型：week_plan-七日穿搭 / daily-每日穿搭 / date-约会搭配 / custom-自定义

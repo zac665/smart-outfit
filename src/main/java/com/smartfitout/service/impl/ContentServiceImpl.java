@@ -159,6 +159,7 @@ public class ContentServiceImpl extends ServiceImpl<ContentMapper, Content>
         String jsonTags = JSON.toJSONString(tags);
         //WHERE (JSON_CONTAINS(tags, '"tag1"') OR JSON_CONTAINS(tags, '"tag2"'))
         page = query()
+                .eq("status", ContentConstant.PUBLISHED)
                 .eq(StrUtil.isNotBlank(contentDTO.getCategory()), "category", contentDTO.getCategory())
                 .and(!tags.isEmpty(), w -> w.apply("JSON_CONTAINS(tags, {0})", jsonTags))
                 .page(page);
@@ -286,6 +287,7 @@ public class ContentServiceImpl extends ServiceImpl<ContentMapper, Content>
         Page<Content> page = contentDTO.toMPPage(new OrderItem().setColumn("updated_at").setAsc(false));
         page = query()
                 .eq("author", nickname)
+                .eq("status", ContentConstant.PUBLISHED)
                 .page(page);
         if (page.getRecords().isEmpty()) {
             return Result.ok(new PageDTO<ContentVO>());
@@ -316,6 +318,32 @@ public class ContentServiceImpl extends ServiceImpl<ContentMapper, Content>
         evictDetailCache(id);
         evictRagCache();
         return Result.ok();
+    }
+
+    @Override
+    public Result batchDeleteMyContent(java.util.List<Long> ids) {
+        Long userId = UserContext.getUserId();
+        if (userId == null) {
+            throw new BusinessException("用户未登录");
+        }
+        if (ids == null || ids.isEmpty()) {
+            return Result.fail("请选择要删除的内容");
+        }
+        String nickname = userService.query().eq("id", userId).one().getNickname();
+        // 查询属于当前用户的内容
+        java.util.List<Content> contents = query().in("id", ids).eq("author", nickname).list();
+        if (contents.isEmpty()) {
+            return Result.fail("未找到可删除的内容");
+        }
+        // 删除封面图片
+        for (Content c : contents) {
+            deleteCoverImage(c.getCover());
+            evictDetailCache(c.getId());
+        }
+        removeByIds(contents.stream().map(Content::getId).toList());
+        evictCache();
+        evictRagCache();
+        return Result.ok("成功删除 " + contents.size() + " 条内容");
     }
 
     @Override
@@ -379,7 +407,7 @@ public class ContentServiceImpl extends ServiceImpl<ContentMapper, Content>
             log.error("缓存内容解析失败", e);
         }
         Content content = query().eq("id", id).one();
-        if (content == null) {
+        if (content == null || ContentConstant.ARCHIVED.equals(content.getStatus())) {
             throw new BusinessException("内容不存在");
         }
         // 阅读量+1

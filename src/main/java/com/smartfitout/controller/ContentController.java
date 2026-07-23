@@ -9,6 +9,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.util.List;
+
 @RestController
 @RequestMapping("/content")
 @Slf4j
@@ -58,6 +60,13 @@ public class ContentController {
     @DeleteMapping("/my/{id}")
     public Result deleteMyContent(@PathVariable Long id){
         return contentService.deleteMyContent(id);
+    }
+    /**
+     * 批量删除用户发布的内容
+     */
+    @DeleteMapping("/my/batch")
+    public Result batchDeleteMyContent(@RequestBody List<Long> ids){
+        return contentService.batchDeleteMyContent(ids);
     }
     /**
      * 编辑用户发布的内容

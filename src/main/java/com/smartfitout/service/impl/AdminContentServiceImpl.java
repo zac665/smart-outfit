@@ -54,6 +54,25 @@ public class AdminContentServiceImpl extends ServiceImpl<AdminContentMapper, Con
     }
 
     /**
+     * 清除用户端广场列表缓存（fitout:content:*），管理端操作后需同步失效
+     */
+    private void evictUserContentCache() {
+        String pattern = RedisKeyConstant.CONTENT_INFO_KEY + "*";
+        Set<String> keys = stringRedisTemplate.keys(pattern);
+        if (!keys.isEmpty()) {
+            stringRedisTemplate.delete(keys);
+        }
+    }
+
+    /**
+     * 清除内容详情缓存（fitout:content:detail:ID{id}）
+     */
+    private void evictDetailCache(Long contentId) {
+        String detailKey = RedisKeyConstant.CONTENT_DETAIL_KEY + contentId;
+        stringRedisTemplate.delete(detailKey);
+    }
+
+    /**
      * 清除穿搭广场内容 RAG 缓存（fitout:ai:rag:*）。
      * 内容创建/更新/删除/发布/下架会改变 RAG 检索结果，必须失效，否则 AI 对话仍引用旧内容。
      * 用 SCAN 而非 keys() 遍历，避免在生产大库上阻塞 Redis。
@@ -143,6 +162,7 @@ public class AdminContentServiceImpl extends ServiceImpl<AdminContentMapper, Con
         content.setUpdatedAt(LocalDateTime.now());
         save(content);
         evictCache();
+        evictUserContentCache();
         evictRagCache();
 
         return Result.ok();
@@ -186,6 +206,8 @@ public class AdminContentServiceImpl extends ServiceImpl<AdminContentMapper, Con
         content.setUpdatedAt(LocalDateTime.now());
         updateById(content);
         evictCache();
+        evictUserContentCache();
+        evictDetailCache(contentDTO.getId());
         evictRagCache();
         return Result.ok();
     }
@@ -214,6 +236,8 @@ public class AdminContentServiceImpl extends ServiceImpl<AdminContentMapper, Con
         deleteCoverImage(content.getCover());
         removeById(id);
         evictCache();
+        evictUserContentCache();
+        evictDetailCache(id);
         evictRagCache();
         return Result.ok();
     }
@@ -235,6 +259,8 @@ public class AdminContentServiceImpl extends ServiceImpl<AdminContentMapper, Con
         }
         updateById(content);
         evictCache();
+        evictUserContentCache();
+        evictDetailCache(id);
         evictRagCache();
 
         return Result.ok();
@@ -257,6 +283,8 @@ public class AdminContentServiceImpl extends ServiceImpl<AdminContentMapper, Con
         }
         updateById(content);
         evictCache();
+        evictUserContentCache();
+        evictDetailCache(id);
         evictRagCache();
 
         return Result.ok();

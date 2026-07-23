@@ -27,7 +27,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -75,21 +74,21 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
     }
 
     @Override
-    public boolean cancelPlan(String taskId, Long userId) {
+    public boolean cancelPlan(Long id, Long userId) {
         // 查询任务，确认归属当前用户且状态为 processing
         OutfitPlan plan = lambdaQuery()
-                .eq(OutfitPlan::getTaskId, taskId)
+                .eq(OutfitPlan::getId, id)
                 .eq(OutfitPlan::getUserId, userId)
                 .one();
         if (plan == null || !"processing".equals(plan.getStatus())) {
             return false;
         }
-        // 更新数据库状态为 cancelled（流式停止另由 SSE 断开触发，此处为 nginx 不转发 CANCEL 时的兜底）
+        // 更新数据库状态为 cancelled（流式停止另由 SSE 断开触发，此处为 nginx 不转发 CANCEL 时的兖底）
         plan.setStatus("cancelled");
         plan.setErrorMsg("用户已取消生成");
         plan.setUpdatedAt(new Date());
         updateById(plan);
-        log.info("穿搭计划已取消: taskId={}", taskId);
+        log.info("穿搭计划已取消: id={}", id);
         return true;
     }
 
@@ -105,7 +104,7 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
         }
         // 若计划正在流式生成（processing），删除行后其落库步骤会因记录不存在而静默跳过，无副作用
         removeById(id);
-        log.info("穿搭计划已删除: id={}, taskId={}", id, plan.getTaskId());
+        log.info("穿搭计划已删除: id={}, title={}", id, plan.getTitle());
         return true;
     }
 
@@ -122,7 +121,6 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
 
         // 1. 预先创建计划记录（status=processing）；流结束（成功/失败）再更新
         OutfitPlan plan = new OutfitPlan();
-        plan.setTaskId(UUID.randomUUID().toString());
         plan.setUserId(userId);
         plan.setType(type);
         plan.setStatus("processing");
@@ -168,9 +166,11 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
                     plan.setStatus("completed");
                     plan.setContent(fullContent.toString());
                     plan.setTokenUsed(totalTokens.get());
+                    // AI 生成简短标题
+                    plan.setTitle(generateTitle(fullContent.toString()));
                     plan.setUpdatedAt(new Date());
                     updateById(plan);
-                    log.info("穿搭计划流式生成成功: taskId={}, type={}", plan.getTaskId(), plan.getType());
+                    log.info("穿搭计划流式生成成功: id={}, type={}, title={}", plan.getId(), plan.getType(), plan.getTitle());
                 })
                 .onErrorResume(error -> {
                     String errMsg = error.getMessage() != null ? error.getMessage() : "";
@@ -178,7 +178,7 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
                     plan.setErrorMsg(errMsg);
                     plan.setUpdatedAt(new Date());
                     updateById(plan);
-                    log.error("穿搭计划流式生成失败: taskId={}, msg={}", plan.getTaskId(), errMsg, error);
+                    log.error("穿搭计划流式生成失败: id={}, msg={}", plan.getId(), errMsg, error);
                     if (errMsg.contains("Timeout") || errMsg.contains("timeout")) {
                         return Flux.just(dataEvent("抱歉，AI 顾问思考时间过长，请稍后再试～"));
                     } else if (errMsg.contains("429") || errMsg.contains("Rate limit") || errMsg.contains("Throttling")) {
@@ -199,12 +199,12 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
                             current.setErrorMsg("用户已停止生成");
                             current.setUpdatedAt(new Date());
                             updateById(current);
-                            log.info("穿搭计划被用户停止，标记 cancelled: taskId={}", plan.getTaskId());
+                            log.info("穿搭计划被用户停止，标记 cancelled: id={}", plan.getId());
                         }
                     }
                 });
 
-        // 5. 结束追加 PARAM(统计，含 taskId/planId) 事件 + STOP 事件（defer 保证读到最终累计值）
+        // 5. 结束追加 PARAM(统计，含 planId) 事件 + STOP 事件（defer 保证读到最终累计值）
         Flux<ChatEventVO> tailFlux = Flux.defer(() -> Flux.just(
                 statsEvent(totalTokens.get(), elapsedMs(startTime), plan),
                 stopEvent()
@@ -221,13 +221,12 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
                 .build();
     }
 
-    /** 参数事件：token 数、耗时统计；附带 taskId/planId 便于前端定位落库记录 */
+    /** 参数事件：token 数、耗时统计；附带 planId 便于前端定位落库记录 */
     private static ChatEventVO statsEvent(int tokenCount, long durationMs, OutfitPlan plan) {
         Map<String, Object> data = new HashMap<>();
         data.put("tokenCount", tokenCount);
         data.put("durationMs", durationMs);
         if (plan != null) {
-            data.put("taskId", plan.getTaskId());
             data.put("planId", plan.getId());
         }
         return ChatEventVO.builder()
@@ -255,6 +254,28 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
     /** 当前已耗时（毫秒） */
     private static long elapsedMs(long startTime) {
         return System.currentTimeMillis() - startTime;
+    }
+
+    /**
+     * 根据方案内容生成简短标题（同步调用 AI，控制在 20 字以内）
+     */
+    private String generateTitle(String content) {
+        try {
+            String titlePrompt = "请根据以下穿搭方案内容，生成一个简短的中文标题（不超过15个字，不要加引号或标点，直接输出标题文字）：\n\n" + content.substring(0, Math.min(content.length(), 800));
+            String title = chatClient.prompt()
+                    .user(titlePrompt)
+                    .call()
+                    .content();
+            if (StrUtil.isNotBlank(title)) {
+                // 去除可能的引号、换行等
+                title = title.trim().replaceAll("[\"\u201c\u201d\u300a\u300b\n\r]", "");
+                if (title.length() > 30) title = title.substring(0, 30);
+                return title;
+            }
+        } catch (Exception e) {
+            log.warn("生成计划标题失败，使用默认标题: {}", e.getMessage());
+        }
+        return "穿搭方案";
     }
 
     /**

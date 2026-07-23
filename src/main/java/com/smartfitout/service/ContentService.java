@@ -25,6 +25,8 @@ public interface ContentService extends IService<Content> {
 
     Result deleteMyContent(Long id);
 
+    Result batchDeleteMyContent(java.util.List<Long> ids);
+
     Result updateMyContent(ContentDTO contentDTO);
 
     Result getContentDetail(Long id);

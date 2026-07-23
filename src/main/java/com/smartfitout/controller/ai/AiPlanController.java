@@ -13,6 +13,7 @@ import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
 import reactor.core.publisher.Flux;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -33,7 +34,7 @@ public class AiPlanController {
     /**
      * 流式生成穿搭计划（推荐）
      * 与对话接口体验一致：直接通过 SSE 把 AI 输出逐片推给前端，不再需要前端轮询。
-     * 事件顺序：DATA(文本片段) → PARAM(统计，含 taskId/planId) → STOP([DONE])
+     * 事件顺序：DATA(文本片段) → PARAM(统计，含 planId) → STOP([DONE])
      * 前端用解析对话流的那套逻辑即可复用。
      * Body: { "type": "week_plan|daily|date|custom", "prompt": "用户自定义提问（仅 custom 类型）" }
      */
@@ -61,17 +62,18 @@ public class AiPlanController {
 
     /**
      * 取消（停止）正在生成的穿搭计划任务
-     * Body: { "taskId": "xxx" }
+     * Body: { "id": 123 }
      */
     @PostMapping("/cancel")
-    public Result cancelPlan(@RequestBody Map<String, String> body) {
+    public Result cancelPlan(@RequestBody Map<String, Object> body) {
         try {
-            String taskId = body.get("taskId");
+            Object idObj = body.get("id");
             Long userId = UserContext.getUserId();
-            if (taskId == null || taskId.isEmpty()) {
-                return Result.fail("taskId 不能为空");
+            if (idObj == null) {
+                return Result.fail("id 不能为空");
             }
-            boolean ok = outfitPlanService.cancelPlan(taskId, userId);
+            Long id = Long.valueOf(idObj.toString());
+            boolean ok = outfitPlanService.cancelPlan(id, userId);
             return ok ? Result.ok() : Result.fail("任务不存在或已结束");
         } catch (Exception e) {
             log.error("取消穿搭计划失败", e);
@@ -111,6 +113,28 @@ public class AiPlanController {
             return ok ? Result.ok() : Result.fail("计划不存在或无权删除");
         } catch (Exception e) {
             log.error("删除穿搭计划失败", e);
+            return Result.fail("删除失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 批量删除穿搭计划（仅限本人）
+     * Body: [1, 2, 3]
+     */
+    @DeleteMapping("/batch")
+    public Result batchDeletePlan(@RequestBody List<Long> ids) {
+        try {
+            Long userId = UserContext.getUserId();
+            if (ids == null || ids.isEmpty()) {
+                return Result.fail("请选择要删除的计划");
+            }
+            int count = 0;
+            for (Long id : ids) {
+                if (outfitPlanService.deletePlan(id, userId)) count++;
+            }
+            return Result.ok("成功删除 " + count + " 条计划");
+        } catch (Exception e) {
+            log.error("批量删除穿搭计划失败", e);
             return Result.fail("删除失败: " + e.getMessage());
         }
     }
