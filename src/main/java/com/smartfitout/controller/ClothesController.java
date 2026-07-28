@@ -2,9 +2,9 @@ package com.smartfitout.controller;
 
 import com.smartfitout.common.result.Result;
 import com.smartfitout.pojo.dto.ClothesDTO;
-import com.smartfitout.pojo.dto.PageQuery;
-import com.smartfitout.pojo.entity.Clothes;
+import com.smartfitout.pojo.dto.ClothesSaveDTO;
 import com.smartfitout.service.ClothesService;
+import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
@@ -32,16 +32,16 @@ public class ClothesController {
      * 新增衣物
      */
     @PostMapping
-    public Result addClothes(@RequestBody Clothes clothes){
-        return clothesService.addClothes(clothes);
+    public Result addClothes(@RequestBody @Valid ClothesSaveDTO dto){
+        return clothesService.addClothes(dto);
     }
 
     /**
      * 修改衣物
      */
     @PutMapping
-    public Result updateClothes(@RequestBody Clothes clothes){
-        return clothesService.updateClothes(clothes);
+    public Result updateClothes(@RequestBody @Valid ClothesSaveDTO dto){
+        return clothesService.updateClothes(dto);
     }
 
     /**

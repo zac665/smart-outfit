@@ -106,65 +106,75 @@ public class AiChatServiceImpl implements AiChatService {
         // 4. 流式对话：每片文本包成 DATA(数据)事件，同时侧路记录 token、累积完整回复
         //    （已移除 reactive retryWhen：Spring AI 流式 MessageAggregator 为热发布者，
         //     重订阅会重放缓存错误而非发起新请求，退避重试在此不可靠且放大错误。）
-        var promptSpec = chatClient.prompt()
-                .advisors(MessageChatMemoryAdvisor.builder(chatMemory).build())
-                .advisors(a -> a.param(ChatMemory.CONVERSATION_ID, conversationId))
-                .user(enhancedMessage)
-                .toolContext(Map.of("userId", userId));
-        Flux<ChatEventVO> dataFlux = promptSpec.stream()
-                .chatResponse()
-                // 侧路：记录每次响应的 token 消耗（最后一片即总计），不阻塞主链路
-                .doOnNext(cr -> Optional.ofNullable(extractTokenCount(cr)).ifPresent(totalTokens::set))
-                // 主链路：ChatResponse → 文本片段
-                .map(AiChatServiceImpl::extractText)
-                .filter(StrUtil::isNotBlank)
-                // 累积成完整回复，流结束时落库
-                .doOnNext(fullContent::append)
-                // 每片文本包装成 DATA 事件
-                .map(AiChatServiceImpl::dataEvent)
-                .doOnComplete(() -> saveHistory(message, fullContent.toString(), AiConstant.AI_MODEL,
-                        conversationId, totalTokens.get(), (int) elapsedMs(startTime), userId))
-                // 错误降级：DashScope 超时/429限流/其他异常 → 返回友好提示而非抛异常
-                .onErrorResume(error -> {
-                    String errMsg = error.getMessage() != null ? error.getMessage() : "";
-                    if (errMsg.contains("Timeout") || errMsg.contains("timeout")) {
-                        log.warn("[AI超时] 模型响应超时，userId={}, msg={}", userId, errMsg);
-                        return Flux.just(
-                                dataEvent("抱歉，AI 顾问思考时间过长，请稍后再试～"),
-                                statsEvent(0, elapsedMs(startTime)),
-                                stopEvent()
-                        );
-                    } else if (errMsg.contains("429") || errMsg.contains("Rate limit") || errMsg.contains("Throttling")) {
-                        log.warn("[AI限流] DashScope 429，userId={}, msg={}", userId, errMsg);
-                        return Flux.just(
-                                dataEvent("当前咨询人数较多，AI 顾问忙不过来啦，稍后再试～"),
-                                statsEvent(0, elapsedMs(startTime)),
-                                stopEvent()
-                        );
-                    } else {
-                        log.error("[AI异常] DashScope 调用失败，userId={}, msg={}", userId, errMsg, error);
-                        return Flux.just(
-                                dataEvent("AI 顾问遇到了一点问题，请稍后再试～"),
-                                statsEvent(0, elapsedMs(startTime)),
-                                stopEvent()
-                        );
-                    }
-                })
-                // 流终止（正常/异常/取消）时释放该用户的并发闸槽位
-                .doFinally(sig -> userSlot.release());
+        try {
+            var promptSpec = chatClient.prompt()
+                    .advisors(MessageChatMemoryAdvisor.builder(chatMemory).build())
+                    .advisors(a -> a.param(ChatMemory.CONVERSATION_ID, conversationId))
+                    .user(enhancedMessage)
+                    .toolContext(Map.of("userId", userId));
+            Flux<ChatEventVO> dataFlux = promptSpec.stream()
+                    .chatResponse()
+                    // 侧路：记录每次响应的 token 消耗（最后一片即总计），不阻塞主链路
+                    .doOnNext(cr -> Optional.ofNullable(extractTokenCount(cr)).ifPresent(totalTokens::set))
+                    // 主链路：ChatResponse → 文本片段
+                    .map(AiChatServiceImpl::extractText)
+                    .filter(StrUtil::isNotBlank)
+                    // 累积成完整回复，流结束时落库
+                    .doOnNext(fullContent::append)
+                    // 每片文本包装成 DATA 事件
+                    .map(AiChatServiceImpl::dataEvent)
+                    .doOnComplete(() -> saveHistory(message, fullContent.toString(), AiConstant.AI_MODEL,
+                            conversationId, totalTokens.get(), (int) elapsedMs(startTime), userId))
+                    // 错误降级：DashScope 超时/429限流/其他异常 → 返回友好提示而非抛异常
+                    .onErrorResume(error -> {
+                        String errMsg = error.getMessage() != null ? error.getMessage() : "";
+                        if (errMsg.contains("Timeout") || errMsg.contains("timeout")) {
+                            log.warn("[AI超时] 模型响应超时，userId={}, msg={}", userId, errMsg);
+                            return Flux.just(
+                                    dataEvent("抱歉，AI 顾问思考时间过长，请稍后再试～"),
+                                    statsEvent(0, elapsedMs(startTime)),
+                                    stopEvent()
+                            );
+                        } else if (errMsg.contains("429") || errMsg.contains("Rate limit") || errMsg.contains("Throttling")) {
+                            log.warn("[AI限流] DashScope 429，userId={}, msg={}", userId, errMsg);
+                            return Flux.just(
+                                    dataEvent("当前咨询人数较多，AI 顾问忙不过来啦，稍后再试～"),
+                                    statsEvent(0, elapsedMs(startTime)),
+                                    stopEvent()
+                            );
+                        } else {
+                            log.error("[AI异常] DashScope 调用失败，userId={}, msg={}", userId, errMsg, error);
+                            return Flux.just(
+                                    dataEvent("AI 顾问遇到了一点问题，请稍后再试～"),
+                                    statsEvent(0, elapsedMs(startTime)),
+                                    stopEvent()
+                            );
+                        }
+                    })
+                    // 流终止（正常/异常/取消）时释放该用户的并发闸槽位
+                    .doFinally(sig -> userSlot.release());
 
-        // 5. 可缓存请求：流结束后把完整回复写入 Redis 响应缓存（10分钟），避免重复消耗
-        if (isCacheable(userId, message, clothesIds, ragContext)) {
-            dataFlux = dataFlux.doOnComplete(() -> setCachedResponse(userId, message, fullContent.toString(), totalTokens.get()));
+            // 5. 可缓存请求：流结束后把完整回复写入 Redis 响应缓存（10分钟），避免重复消耗
+            if (isCacheable(userId, message, clothesIds, ragContext)) {
+                dataFlux = dataFlux.doOnComplete(() -> setCachedResponse(userId, message, fullContent.toString(), totalTokens.get()));
+            }
+
+            // 6. 流结束后追加 PARAM(参数/统计)事件 + STOP(停止)事件（defer 保证读到最终累计值）
+            Flux<ChatEventVO> tailFlux = Flux.defer(() -> Flux.just(
+                    statsEvent(totalTokens.get(), elapsedMs(startTime)),
+                    stopEvent()
+            ));
+
+            return Flux.concat(dataFlux, tailFlux);
+        } catch (Exception e) {
+            userSlot.release();
+            log.error("[AI异常] 构建流式请求失败, userId={}", userId, e);
+            return Flux.just(
+                    dataEvent("AI 顾问遇到了一点问题，请稍后再试～"),
+                    statsEvent(0, elapsedMs(startTime)),
+                    stopEvent()
+            );
         }
-
-        // 6. 流结束后追加 PARAM(参数/统计)事件 + STOP(停止)事件（defer 保证读到最终累计值）
-        Flux<ChatEventVO> tailFlux = Flux.defer(() -> Flux.just(
-                statsEvent(totalTokens.get(), elapsedMs(startTime)),
-                stopEvent()
-        ));
-
-        return Flux.concat(dataFlux, tailFlux);
     }
 
     @Override

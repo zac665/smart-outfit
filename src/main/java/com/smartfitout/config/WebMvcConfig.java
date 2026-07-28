@@ -21,14 +21,14 @@ public class WebMvcConfig implements WebMvcConfigurer {
 
     @Override
     public void configureAsyncSupport(AsyncSupportConfigurer configurer) {
-        // SSE 流式响应需要更长的超时时间，-1 表示无限制
-        configurer.setDefaultTimeout(-1);
+        // SSE 流式响应设置 5 分钟超时，防止恶意客户端无限挂起连接
+        configurer.setDefaultTimeout(5 * 60 * 1000L);
     }
 
     @Override
     public void addCorsMappings(CorsRegistry registry) {
         registry.addMapping("/**")
-                .allowedOriginPatterns("*")
+                .allowedOriginPatterns("http://localhost:*", "http://127.0.0.1:*")
                 .allowedMethods("GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS")
                 .allowedHeaders("*")
                 .exposedHeaders("X-New-Token")

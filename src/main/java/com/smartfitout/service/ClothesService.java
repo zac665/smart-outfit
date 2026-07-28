@@ -2,7 +2,7 @@ package com.smartfitout.service;
 
 import com.smartfitout.common.result.Result;
 import com.smartfitout.pojo.dto.ClothesDTO;
-import com.smartfitout.pojo.dto.PageQuery;
+import com.smartfitout.pojo.dto.ClothesSaveDTO;
 import com.smartfitout.pojo.entity.Clothes;
 import com.baomidou.mybatisplus.extension.service.IService;
 import org.springframework.web.multipart.MultipartFile;
@@ -18,9 +18,9 @@ public interface ClothesService extends IService<Clothes> {
 
     Result getClothesPage(ClothesDTO clothesDTO);
 
-    Result addClothes(Clothes clothes);
+    Result addClothes(ClothesSaveDTO dto);
 
-    Result updateClothes(Clothes clothes);
+    Result updateClothes(ClothesSaveDTO dto);
 
     Result deleteClothes(Long id);
 

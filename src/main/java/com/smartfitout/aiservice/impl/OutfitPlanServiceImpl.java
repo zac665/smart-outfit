@@ -155,6 +155,7 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
         // 4. 流式生成：每片文本包装为 DATA 事件，边生成边累积，结束落库
         Flux<ChatEventVO> dataFlux = chatClient.prompt()
                 .user(generatedPrompt)
+                .toolContext(Map.of("userId", userId))
                 .stream()
                 .chatResponse()
                 .doOnNext(cr -> Optional.ofNullable(extractTokenCount(cr)).ifPresent(totalTokens::set))

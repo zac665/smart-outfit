@@ -246,6 +246,15 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>
             throw new BusinessException("请选择头像文件");
         }
         // 校验文件类型
+        String contentType = file.getContentType();
+        if (contentType == null || !contentType.startsWith("image/")) {
+            throw new BusinessException("仅支持图片文件");
+        }
+        // 校验文件大小（最大 5MB）
+        if (file.getSize() > 5 * 1024 * 1024) {
+            throw new BusinessException("图片大小不能超过5MB");
+        }
+        // 校验文件类型
         String originalFilename = file.getOriginalFilename();
         String ext = "";
         if (originalFilename != null && originalFilename.contains(".")) {

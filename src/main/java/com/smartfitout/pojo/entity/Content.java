@@ -46,9 +46,14 @@ public class Content implements Serializable {
     private List<String> tags;
 
     /**
-     * 作者
+     * 作者（展示用昵称）
      */
     private String author;
+
+    /**
+     * 发布者用户ID（归属判断依据）
+     */
+    private Long userId;
 
     /**
      * 摘要

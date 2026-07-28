@@ -4,6 +4,7 @@ package com.smartfitout.controller;
 import com.smartfitout.common.result.Result;
 import com.smartfitout.pojo.dto.ContentDTO;
 import com.smartfitout.service.ContentService;
+import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
@@ -30,7 +31,7 @@ public class ContentController {
      * 发布穿搭内容
      */
     @PostMapping("/publish")
-    public Result publishContent(@RequestBody ContentDTO contentDTO){
+    public Result publishContent(@RequestBody @Valid ContentDTO contentDTO){
         return contentService.publishContent(contentDTO);
     }
     /**
@@ -72,7 +73,7 @@ public class ContentController {
      * 编辑用户发布的内容
      */
     @PutMapping("/my")
-    public Result updateMyContent(@RequestBody ContentDTO contentDTO){
+    public Result updateMyContent(@RequestBody @Valid ContentDTO contentDTO){
         return contentService.updateMyContent(contentDTO);
     }
     /**

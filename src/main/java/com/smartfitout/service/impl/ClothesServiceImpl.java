@@ -7,29 +7,35 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.smartfitout.common.constant.RedisKeyConstant;
 import com.smartfitout.common.constant.RedisTimeConstant;
 import com.smartfitout.common.result.Result;
 import com.smartfitout.common.util.UserContext;
 import com.smartfitout.exception.BusinessException;
 import com.smartfitout.pojo.dto.ClothesDTO;
+import com.smartfitout.pojo.dto.ClothesSaveDTO;
 import com.smartfitout.pojo.dto.PageDTO;
 import com.smartfitout.pojo.entity.Clothes;
 import com.smartfitout.pojo.vo.ClothesVO;
 import com.smartfitout.service.ClothesService;
 import com.smartfitout.aiservice.ClothesRagService;
 import com.smartfitout.mapper.ClothesMapper;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.data.redis.core.Cursor;
+import org.springframework.data.redis.core.RedisCallback;
+import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -42,6 +48,7 @@ import java.util.concurrent.TimeUnit;
  * @description 针对表【clothes(衣物表)】的数据库操作Service实现
  * @createDate 2026-07-16 15:56:58
  */
+@Slf4j
 @Service
 public class ClothesServiceImpl extends ServiceImpl<ClothesMapper, Clothes>
         implements ClothesService {
@@ -53,7 +60,8 @@ public class ClothesServiceImpl extends ServiceImpl<ClothesMapper, Clothes>
     @Lazy
     private ClothesRagService clothesRagService;
 
-    private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
+    @Autowired
+    private ObjectMapper objectMapper;
 
     @Value("${upload.clothes-dir:./uploads/clothes/}")
     private String clothesDir;
@@ -66,9 +74,22 @@ public class ClothesServiceImpl extends ServiceImpl<ClothesMapper, Clothes>
      */
     private void evictCache(Long userId) {
         String pattern = RedisKeyConstant.CLOTHES_INFO_KEY + userId + ":*";
-        Set<String> keys = stringRedisTemplate.keys(pattern);
-        if (!CollUtil.isEmpty(keys)) {
-            stringRedisTemplate.delete(keys);
+        try {
+            Set<String> keys = stringRedisTemplate.execute((RedisCallback<Set<String>>) connection -> {
+                Set<String> result = new HashSet<>();
+                ScanOptions options = ScanOptions.scanOptions().match(pattern).count(100).build();
+                try (Cursor<byte[]> cursor = connection.scan(options)) {
+                    while (cursor.hasNext()) {
+                        result.add(new String(cursor.next(), StandardCharsets.UTF_8));
+                    }
+                }
+                return result;
+            });
+            if (keys != null && !keys.isEmpty()) {
+                stringRedisTemplate.delete(keys);
+            }
+        } catch (Exception e) {
+            log.warn("衣物缓存清除失败（忽略）: {}", e.getMessage());
         }
     }
 
@@ -121,20 +142,28 @@ public class ClothesServiceImpl extends ServiceImpl<ClothesMapper, Clothes>
     }
 
     @Override
-    public Result addClothes(Clothes clothes) {
+    public Result addClothes(ClothesSaveDTO dto) {
         Long userId = UserContext.getUserId();
         if (userId == null) {
             throw new BusinessException("用户未登录");
         }
-        if(StrUtil.isBlank(clothes.getCategory())) {
+        if(StrUtil.isBlank(dto.getCategory())) {
             throw new BusinessException("类别不能为空");
         }
-        if(StrUtil.isBlank(clothes.getSeason())) {
+        if(StrUtil.isBlank(dto.getSeason())) {
             throw new BusinessException("季节不能为空");
         }
-        if(StrUtil.isBlank(clothes.getStatus())) {
+        if(StrUtil.isBlank(dto.getStatus())) {
             throw new BusinessException("状态不能为空");
         }
+        Clothes clothes = new Clothes();
+        clothes.setName(dto.getName());
+        clothes.setCategory(dto.getCategory());
+        clothes.setSeason(dto.getSeason());
+        clothes.setStatus(dto.getStatus());
+        clothes.setColor(dto.getColor());
+        clothes.setMaterial(dto.getMaterial());
+        clothes.setImage(dto.getImage());
         clothes.setUserId(userId);
         clothes.setCreatedAt(LocalDateTime.now());
         clothes.setUpdatedAt(LocalDateTime.now());
@@ -152,26 +181,48 @@ public class ClothesServiceImpl extends ServiceImpl<ClothesMapper, Clothes>
     }
 
     @Override
-    public Result updateClothes(Clothes clothes) {
+    public Result updateClothes(ClothesSaveDTO dto) {
         Long userId = UserContext.getUserId();
         if (userId == null) {
             return Result.fail("用户未登录");
         }
-        if (clothes.getId() == null) {
+        if (dto.getId() == null) {
             return Result.fail("衣物ID不能为空");
         }
         // 确保只能修改自己的衣物
-        Clothes existing = getById(clothes.getId());
+        Clothes existing = getById(dto.getId());
         if (existing == null || !existing.getUserId().equals(userId)) {
             return Result.fail("衣物不存在");
         }
-        clothes.setUserId(userId);
-        updateById(clothes);
+        // 仅复制 DTO 中非空的可写字段，防止覆盖 userId/createdAt 等内部字段
+        if (dto.getName() != null) {
+            existing.setName(dto.getName());
+        }
+        if (dto.getCategory() != null) {
+            existing.setCategory(dto.getCategory());
+        }
+        if (dto.getSeason() != null) {
+            existing.setSeason(dto.getSeason());
+        }
+        if (dto.getStatus() != null) {
+            existing.setStatus(dto.getStatus());
+        }
+        if (dto.getColor() != null) {
+            existing.setColor(dto.getColor());
+        }
+        if (dto.getMaterial() != null) {
+            existing.setMaterial(dto.getMaterial());
+        }
+        if (dto.getImage() != null) {
+            existing.setImage(dto.getImage());
+        }
+        existing.setUpdatedAt(LocalDateTime.now());
+        updateById(existing);
         evictCache(userId);
 
         // 同步向量索引（仅增量更新单件，避免全量重建导致更新变慢）
         try {
-            clothesRagService.updateSingleClothesIndex(clothes);
+            clothesRagService.updateSingleClothesIndex(existing);
         } catch (Exception e) {
             // 索引更新失败不影响主流程
         }
@@ -249,6 +300,15 @@ public class ClothesServiceImpl extends ServiceImpl<ClothesMapper, Clothes>
         }
         if (file == null || file.isEmpty()) {
             throw new BusinessException("请选择图片文件");
+        }
+        // 校验文件类型
+        String contentType = file.getContentType();
+        if (contentType == null || !contentType.startsWith("image/")) {
+            throw new BusinessException("仅支持图片文件");
+        }
+        // 校验文件大小（最大 5MB）
+        if (file.getSize() > 5 * 1024 * 1024) {
+            throw new BusinessException("图片大小不能超过5MB");
         }
         String originalFilename = file.getOriginalFilename();
         String ext = "";

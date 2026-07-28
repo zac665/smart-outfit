@@ -47,14 +47,7 @@ public class GlobalExceptionHandler {
     @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)
     public Result handleException(Exception e) {
         log.error("系统异常", e);
-        // 安全获取异常消息，防止 getMessage() 返回 null 导致 NPE
-        String msg = e.getMessage();
-        if (msg == null || msg.isEmpty()) {
-            msg = e.getClass().getSimpleName();
-        } else if (msg.contains(":")) {
-            msg = msg.split(":")[0];
-        }
-        return Result.fail(500, msg);
+        return Result.fail(500, "系统繁忙，请稍后再试");
     }
 }
 

@@ -1,5 +1,9 @@
 package com.smartfitout.common.constant;
 
+/**
+ * Redis 缓存过期时间常量（秒）。
+ * 当前各模块默认 TTL 相同，后续可按需独立调整。
+ */
 public class RedisTimeConstant {
     //用户信息过期时间:5分钟
     public static final int USER_INFO_EXPIRE_TIME = 5*60 ;

@@ -8,6 +8,7 @@ import com.smartfitout.pojo.dto.UpdatePasswordDTO;
 import com.smartfitout.pojo.dto.UpdateUserInfoDTO;
 import com.smartfitout.service.UserService;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
@@ -26,7 +27,7 @@ public class UserController {
      * 登录
      */
     @PostMapping("/login")
-    public Result login(@RequestBody LoginDTO loginDTO) {
+    public Result login(@RequestBody @Valid LoginDTO loginDTO) {
         return userService.login(loginDTO);
     }
     /**
@@ -40,7 +41,7 @@ public class UserController {
      * 注册
      */
     @PostMapping("/register")
-    public Result register(@RequestBody RegisterDTO registerDTO) {
+    public Result register(@RequestBody @Valid RegisterDTO registerDTO) {
         return userService.register(registerDTO);
     }
     /**
@@ -61,7 +62,7 @@ public class UserController {
      * 修改密码
      */
     @PutMapping("/password")
-    public Result updatePassword(@RequestBody UpdatePasswordDTO dto) {
+    public Result updatePassword(@RequestBody @Valid UpdatePasswordDTO dto) {
         return userService.updatePassword(dto);
     }
     /**
@@ -75,7 +76,7 @@ public class UserController {
      * 修改用户信息（用户名、昵称、邮箱、手机号）
      */
     @PutMapping("/info")
-    public Result updateUserInfo(@RequestBody UpdateUserInfoDTO dto) {
+    public Result updateUserInfo(@RequestBody @Valid UpdateUserInfoDTO dto) {
         return userService.updateUserInfo(dto);
     }
 

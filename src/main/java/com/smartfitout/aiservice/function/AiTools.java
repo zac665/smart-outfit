@@ -34,7 +34,7 @@ public class AiTools {
     @Tool(description = "查询当前用户的衣柜衣物列表，支持按分类、季节筛选。当需要了解用户有哪些衣服时调用此函数。")
     public String queryWardrobe(
             @ToolParam(description = "衣物分类筛选，如：上衣/下装/外套/鞋子/配饰/裙装/包袋，不填则查全部", required = false) String category,
-            @ToolParam(description = "季节筛选，如：春季/夏季/秋季/冬季/四季，不填则查全部", required = false) String season,
+            @ToolParam(description = "季节筛选，如：春秋季/夏季/冬季/四季，不填则查全部", required = false) String season,
             ToolContext toolContext) {
 
         Long userId = (Long) toolContext.getContext().get("userId");

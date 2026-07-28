@@ -106,9 +106,6 @@ public class AiPlanController {
     public Result deletePlan(@PathVariable Long id) {
         try {
             Long userId = UserContext.getUserId();
-            if (id == null) {
-                return Result.fail("计划ID不能为空");
-            }
             boolean ok = outfitPlanService.deletePlan(id, userId);
             return ok ? Result.ok() : Result.fail("计划不存在或无权删除");
         } catch (Exception e) {
@@ -128,14 +125,18 @@ public class AiPlanController {
             if (ids == null || ids.isEmpty()) {
                 return Result.fail("请选择要删除的计划");
             }
-            int count = 0;
-            for (Long id : ids) {
-                if (outfitPlanService.deletePlan(id, userId)) count++;
+            if (ids.size() > 100) {
+                return Result.fail("单次最多删除100条");
             }
-            return Result.ok("成功删除 " + count + " 条计划");
+            boolean ok = outfitPlanService.remove(
+                    new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<com.smartfitout.pojo.entity.OutfitPlan>()
+                            .in(com.smartfitout.pojo.entity.OutfitPlan::getId, ids)
+                            .eq(com.smartfitout.pojo.entity.OutfitPlan::getUserId, userId)
+            );
+            return ok ? Result.ok("删除成功") : Result.fail("未找到可删除的计划");
         } catch (Exception e) {
             log.error("批量删除穿搭计划失败", e);
-            return Result.fail("删除失败: " + e.getMessage());
+            return Result.fail("删除失败");
         }
     }
 }

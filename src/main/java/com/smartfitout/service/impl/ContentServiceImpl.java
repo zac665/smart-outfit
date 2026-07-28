@@ -8,7 +8,6 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.smartfitout.common.constant.ContentConstant;
 import com.smartfitout.common.constant.RedisKeyConstant;
 import com.smartfitout.common.constant.RedisTimeConstant;
@@ -25,6 +24,7 @@ import com.smartfitout.mapper.ContentMapper;
 import com.smartfitout.service.UserService;
 import com.smartfitout.config.RabbitConfig;
 import com.smartfitout.pojo.dto.LikeMessage;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -56,6 +56,7 @@ import org.springframework.data.redis.core.ScanOptions;
  * @createDate 2026-07-16 15:56:58
  */
 @Service
+@Slf4j
 public class ContentServiceImpl extends ServiceImpl<ContentMapper, Content>
         implements ContentService {
 
@@ -65,7 +66,8 @@ public class ContentServiceImpl extends ServiceImpl<ContentMapper, Content>
     private UserService userService;
     @Autowired
     private RabbitTemplate rabbitTemplate;
-    private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
+    @Autowired
+    private ObjectMapper objectMapper;
 
     private static final DefaultRedisScript<Long> LIKE_SCRIPT;
     static {
@@ -82,9 +84,22 @@ public class ContentServiceImpl extends ServiceImpl<ContentMapper, Content>
 
     private void evictCache() {
         String pattern = RedisKeyConstant.CONTENT_INFO_KEY + "*";
-        Set<String> keys = stringRedisTemplate.keys(pattern);
-        if (!keys.isEmpty()) {
-            stringRedisTemplate.delete(keys);
+        try {
+            Set<String> keys = stringRedisTemplate.execute((RedisCallback<Set<String>>) connection -> {
+                Set<String> result = new HashSet<>();
+                ScanOptions options = ScanOptions.scanOptions().match(pattern).count(100).build();
+                try (Cursor<byte[]> cursor = connection.scan(options)) {
+                    while (cursor.hasNext()) {
+                        result.add(new String(cursor.next(), StandardCharsets.UTF_8));
+                    }
+                }
+                return result;
+            });
+            if (keys != null && !keys.isEmpty()) {
+                stringRedisTemplate.delete(keys);
+            }
+        } catch (Exception e) {
+            log.warn("内容缓存清除失败（忽略）: {}", e.getMessage());
         }
     }
 
@@ -116,9 +131,7 @@ public class ContentServiceImpl extends ServiceImpl<ContentMapper, Content>
 
     private void evictDetailCache(Long id) {
         String detailKey = RedisKeyConstant.CONTENT_DETAIL_KEY + id;
-        if(StrUtil.isNotBlank(detailKey)){
-            stringRedisTemplate.delete(detailKey);
-        }
+        stringRedisTemplate.delete(detailKey);
     }
 
     /**
@@ -192,7 +205,12 @@ public class ContentServiceImpl extends ServiceImpl<ContentMapper, Content>
             throw new BusinessException("分类不能为空");
         }
         BeanUtils.copyProperties(contentDTO, content);
-        content.setAuthor(userService.query().eq("id", userId).one().getNickname());
+        com.smartfitout.pojo.entity.User user = userService.query().eq("id", userId).one();
+        if (user == null) {
+            throw new BusinessException("用户不存在");
+        }
+        content.setAuthor(user.getNickname());
+        content.setUserId(userId);
         content.setStatus(ContentConstant.PUBLISHED);
         content.setCreatedAt(LocalDateTime.now());
         content.setUpdatedAt(LocalDateTime.now());
@@ -211,6 +229,15 @@ public class ContentServiceImpl extends ServiceImpl<ContentMapper, Content>
         }
         if (file == null || file.isEmpty()) {
             throw new BusinessException("请选择图片文件");
+        }
+        // 校验文件类型
+        String contentType = file.getContentType();
+        if (contentType == null || !contentType.startsWith("image/")) {
+            throw new BusinessException("仅支持图片文件");
+        }
+        // 校验文件大小（最大 5MB）
+        if (file.getSize() > 5 * 1024 * 1024) {
+            throw new BusinessException("图片大小不能超过5MB");
         }
         String originalFilename = file.getOriginalFilename();
         String ext = "";//文件扩展名
@@ -246,10 +273,9 @@ public class ContentServiceImpl extends ServiceImpl<ContentMapper, Content>
         //Lua脚本防止重复点赞
         String likeSetKey = RedisKeyConstant.CONTENT_LIKE_KEY + id;
         String likeKey = RedisKeyConstant.CONTENT_LIKE_COUNT_KEY + id;
-        if(stringRedisTemplate.opsForValue().get(likeKey)==null){
-            stringRedisTemplate.opsForValue().setIfAbsent(likeKey, String.valueOf(content.getLikes()),
-                    RedisTimeConstant.CONTENT_LIKE_SET_EXPIRE_TIME, TimeUnit.SECONDS);
-        }
+        // 原子初始化点赞计数（setIfAbsent 本身即原子，无需先 get 判断）
+        stringRedisTemplate.opsForValue().setIfAbsent(likeKey, String.valueOf(content.getLikes()),
+                RedisTimeConstant.CONTENT_LIKE_SET_EXPIRE_TIME, TimeUnit.SECONDS);
         //1点赞成功，0取消点赞成功
         Long likeResult = stringRedisTemplate.execute(LIKE_SCRIPT, List.of(likeSetKey, likeKey),
                 String.valueOf(userId), String.valueOf(RedisTimeConstant.CONTENT_LIKE_SET_EXPIRE_TIME));
@@ -283,10 +309,9 @@ public class ContentServiceImpl extends ServiceImpl<ContentMapper, Content>
         if (userId == null) {
             throw new BusinessException("用户未登录");
         }
-        String nickname = userService.query().eq("id", userId).one().getNickname();
         Page<Content> page = contentDTO.toMPPage(new OrderItem().setColumn("updated_at").setAsc(false));
         page = query()
-                .eq("author", nickname)
+                .eq("user_id", userId)
                 .eq("status", ContentConstant.PUBLISHED)
                 .page(page);
         if (page.getRecords().isEmpty()) {
@@ -307,8 +332,7 @@ public class ContentServiceImpl extends ServiceImpl<ContentMapper, Content>
         if (content == null) {
             throw new BusinessException("内容不存在");
         }
-        String nickname = userService.query().eq("id", userId).one().getNickname();
-        if (!nickname.equals(content.getAuthor())) {
+        if (!userId.equals(content.getUserId())) {
             throw new BusinessException("无权删除他人发布的内容");
         }
         // 删除封面图片
@@ -329,9 +353,8 @@ public class ContentServiceImpl extends ServiceImpl<ContentMapper, Content>
         if (ids == null || ids.isEmpty()) {
             return Result.fail("请选择要删除的内容");
         }
-        String nickname = userService.query().eq("id", userId).one().getNickname();
         // 查询属于当前用户的内容
-        java.util.List<Content> contents = query().in("id", ids).eq("author", nickname).list();
+        java.util.List<Content> contents = query().in("id", ids).eq("user_id", userId).list();
         if (contents.isEmpty()) {
             return Result.fail("未找到可删除的内容");
         }
@@ -357,8 +380,7 @@ public class ContentServiceImpl extends ServiceImpl<ContentMapper, Content>
         if (content == null) {
             throw new BusinessException("内容不存在");
         }
-        String nickname = userService.query().eq("id", userId).one().getNickname();
-        if (!nickname.equals(content.getAuthor())) {
+        if (!userId.equals(content.getUserId())) {
             throw new BusinessException("无权修改他人发布的内容");
         }
         // 更新允许修改的字段

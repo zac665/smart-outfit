@@ -1,5 +1,6 @@
 package com.smartfitout.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.smartfitout.aiservice.AiChatHistoryService;
 import com.smartfitout.aiservice.OutfitPlanService;
 import com.smartfitout.common.result.Result;
@@ -16,6 +17,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 
 @Service
 @AllArgsConstructor
@@ -42,23 +44,28 @@ public class StatsServiceImpl implements StatsService {
                 .ge(AiChatHistory::getCreatedAt,
                         Date.from(sevenDaysAgo.atZone(ZoneId.systemDefault()).toInstant()))
                 .select(AiChatHistory::getUserId)
+                .groupBy(AiChatHistory::getUserId)
                 .list()
-                .stream()
-                .map(AiChatHistory::getUserId)
-                .distinct()
-                .count();
+                .size();
 
-        // 5. 最近7天每天新增用户数（索引0=7天前，索引6=今天）
+        // 5. 一次查询获取7天每日新增用户数
+        List<Map<String, Object>> dailyCounts = userService.listMaps(
+                new QueryWrapper<User>()
+                        .select("DATE(created_at) as day", "COUNT(*) as cnt")
+                        .ge("created_at", LocalDate.now().minusDays(6).atStartOfDay())
+                        .groupBy("DATE(created_at)")
+        );
+        // 构建7天数组，无数据的日期填0
+        Map<String, Long> countMap = new java.util.HashMap<>();
+        for (Map<String, Object> row : dailyCounts) {
+            String day = String.valueOf(row.get("day"));
+            Long cnt = ((Number) row.get("cnt")).longValue();
+            countMap.put(day, cnt);
+        }
         List<Long> weeklyNewUsers = new ArrayList<>(7);
         for (int i = 6; i >= 0; i--) {
-            LocalDate day = LocalDate.now().minusDays(i);
-            LocalDateTime dayStart = day.atStartOfDay();
-            LocalDateTime dayEnd = day.plusDays(1).atStartOfDay();
-            long count = userService.lambdaQuery()
-                    .ge(User::getCreatedAt, dayStart)
-                    .lt(User::getCreatedAt, dayEnd)
-                    .count();
-            weeklyNewUsers.add(count);
+            String dayStr = LocalDate.now().minusDays(i).toString();
+            weeklyNewUsers.add(countMap.getOrDefault(dayStr, 0L));
         }
 
         AiStatsVO vo = AiStatsVO.builder()

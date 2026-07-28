@@ -6,7 +6,6 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.smartfitout.common.constant.ContentConstant;
 import com.smartfitout.common.constant.RedisKeyConstant;
 import com.smartfitout.common.constant.RedisTimeConstant;
@@ -43,7 +42,8 @@ public class AdminContentServiceImpl extends ServiceImpl<AdminContentMapper, Con
 
     @Autowired
     private StringRedisTemplate stringRedisTemplate;
-    private ObjectMapper objectMapper=new ObjectMapper().registerModule(new JavaTimeModule());
+    @Autowired
+    private ObjectMapper objectMapper;
 
     private void evictCache(){
         String pattern=RedisKeyConstant.ADMIN_CONTENT_INFO_KEY+"*";

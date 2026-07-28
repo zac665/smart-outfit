@@ -8,7 +8,6 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.smartfitout.common.constant.RedisKeyConstant;
 import com.smartfitout.common.constant.RedisTimeConstant;
 import com.smartfitout.common.constant.TagConstant;
@@ -21,10 +20,16 @@ import com.smartfitout.pojo.entity.Tag;
 import com.smartfitout.pojo.vo.TagVO;
 import com.smartfitout.service.TagService;
 import com.smartfitout.mapper.TagMapper;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.Cursor;
+import org.springframework.data.redis.core.RedisCallback;
+import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
@@ -35,19 +40,34 @@ import java.util.concurrent.TimeUnit;
  * @description 针对表【tag(标签表)】的数据库操作Service实现
  * @createDate 2026-07-16 15:56:58
  */
+@Slf4j
 @Service
 public class TagServiceImpl extends ServiceImpl<TagMapper, Tag>
         implements TagService {
 
     @Autowired
     private StringRedisTemplate stringRedisTemplate;
-    private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
+    @Autowired
+    private ObjectMapper objectMapper;
 
     private void evictCache() {
         String pattern = RedisKeyConstant.TAG_INFO_KEY + "*";
-        Set<String> keys = stringRedisTemplate.keys(pattern);
-        if (CollUtil.isNotEmpty(keys)) {
-            stringRedisTemplate.delete(keys);
+        try {
+            Set<String> keys = stringRedisTemplate.execute((RedisCallback<Set<String>>) connection -> {
+                Set<String> result = new HashSet<>();
+                ScanOptions options = ScanOptions.scanOptions().match(pattern).count(100).build();
+                try (Cursor<byte[]> cursor = connection.scan(options)) {
+                    while (cursor.hasNext()) {
+                        result.add(new String(cursor.next(), StandardCharsets.UTF_8));
+                    }
+                }
+                return result;
+            });
+            if (keys != null && !keys.isEmpty()) {
+                stringRedisTemplate.delete(keys);
+            }
+        } catch (Exception e) {
+            log.warn("标签缓存清除失败（忽略）: {}", e.getMessage());
         }
     }
 

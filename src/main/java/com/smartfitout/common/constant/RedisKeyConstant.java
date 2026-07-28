@@ -20,7 +20,7 @@ public class RedisKeyConstant {
     //内容点赞数 key:{contentId}
     public static final String CONTENT_LIKE_COUNT_KEY = "fitout:like:count";
     //内容详情 key:{contentId}
-    public static final String CONTENT_DETAIL_KEY = "fitout:content:detail:ID";
+    public static final String CONTENT_DETAIL_KEY = "fitout:content:detail:";
     //AI对话：穿搭广场内容RAG检索结果缓存 key:{userId}:{keyword}
     public static final String AI_RAG_CONTEXT_KEY = "fitout:ai:rag:";
     //AI对话：通用问题响应缓存 key:{userId}:{normalizedMessage}

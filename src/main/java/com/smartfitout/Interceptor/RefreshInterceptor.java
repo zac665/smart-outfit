@@ -1,13 +1,11 @@
 package com.smartfitout.Interceptor;
 
-import com.smartfitout.common.constant.RedisKeyConstant;
 import com.smartfitout.common.util.JwtUtil;
 import com.smartfitout.common.util.UserContext;
 import com.smartfitout.pojo.entity.User;
 import com.smartfitout.service.UserService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
@@ -16,12 +14,10 @@ public class RefreshInterceptor implements HandlerInterceptor {
 
     private JwtUtil jwtUtil;
     private UserService userService;
-    private StringRedisTemplate stringRedisTemplate;
 
-    public RefreshInterceptor(JwtUtil jwtUtil, UserService userService, StringRedisTemplate stringRedisTemplate) {
+    public RefreshInterceptor(JwtUtil jwtUtil, UserService userService) {
         this.jwtUtil = jwtUtil;
         this.userService = userService;
-        this.stringRedisTemplate = stringRedisTemplate;
     }
 
     @Override
