@@ -37,7 +37,8 @@ public class AiChatController {
         Flux<ChatEventVO> streamFlux = aiChatService.chatStreamWithMemory(
                 dto.getMessage(),
                 dto.getConversationId(),
-                dto.getClothesIds()
+                dto.getClothesIds(),
+                dto.getUseMemory() == null || dto.getUseMemory()
         );
         // 如果 RefreshInterceptor 检测到 token 即将过期，会在 request attribute 中存入新 token
         // 将其作为 PARAM(参数)事件发送给前端，避免 fetch API 无法读取响应头的问题

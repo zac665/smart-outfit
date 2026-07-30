@@ -21,17 +21,12 @@ import com.smartfitout.service.AdminContentService;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.data.redis.core.Cursor;
-import org.springframework.data.redis.core.RedisCallback;
-import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
-import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
-import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -70,32 +65,6 @@ public class AdminContentServiceImpl extends ServiceImpl<AdminContentMapper, Con
     private void evictDetailCache(Long contentId) {
         String detailKey = RedisKeyConstant.CONTENT_DETAIL_KEY + contentId;
         stringRedisTemplate.delete(detailKey);
-    }
-
-    /**
-     * 清除穿搭广场内容 RAG 缓存（fitout:ai:rag:*）。
-     * 内容创建/更新/删除/发布/下架会改变 RAG 检索结果，必须失效，否则 AI 对话仍引用旧内容。
-     * 用 SCAN 而非 keys() 遍历，避免在生产大库上阻塞 Redis。
-     */
-    private void evictRagCache() {
-        String pattern = RedisKeyConstant.AI_RAG_CONTEXT_KEY + "*";
-        try {
-            Set<String> keys = stringRedisTemplate.execute((RedisCallback<Set<String>>) connection -> {
-                Set<String> result = new HashSet<>();
-                ScanOptions options = ScanOptions.scanOptions().match(pattern).count(100).build();
-                try (Cursor<byte[]> cursor = connection.scan(options)) {
-                    while (cursor.hasNext()) {
-                        result.add(new String(cursor.next(), StandardCharsets.UTF_8));
-                    }
-                }
-                return result;
-            });
-            if (keys != null && !keys.isEmpty()) {
-                stringRedisTemplate.delete(keys);
-            }
-        } catch (Exception e) {
-            log.warn("RAG缓存清除失败（忽略）: {}", e.getMessage());
-        }
     }
 
     @Value("${upload.content-dir}")
@@ -163,7 +132,6 @@ public class AdminContentServiceImpl extends ServiceImpl<AdminContentMapper, Con
         save(content);
         evictCache();
         evictUserContentCache();
-        evictRagCache();
 
         return Result.ok();
     }
@@ -208,7 +176,6 @@ public class AdminContentServiceImpl extends ServiceImpl<AdminContentMapper, Con
         evictCache();
         evictUserContentCache();
         evictDetailCache(contentDTO.getId());
-        evictRagCache();
         return Result.ok();
     }
 
@@ -238,7 +205,6 @@ public class AdminContentServiceImpl extends ServiceImpl<AdminContentMapper, Con
         evictCache();
         evictUserContentCache();
         evictDetailCache(id);
-        evictRagCache();
         return Result.ok();
     }
 
@@ -261,7 +227,6 @@ public class AdminContentServiceImpl extends ServiceImpl<AdminContentMapper, Con
         evictCache();
         evictUserContentCache();
         evictDetailCache(id);
-        evictRagCache();
 
         return Result.ok();
     }
@@ -285,7 +250,6 @@ public class AdminContentServiceImpl extends ServiceImpl<AdminContentMapper, Con
         evictCache();
         evictUserContentCache();
         evictDetailCache(id);
-        evictRagCache();
 
         return Result.ok();
     }

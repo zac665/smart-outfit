@@ -21,12 +21,8 @@ public class RedisKeyConstant {
     public static final String CONTENT_LIKE_COUNT_KEY = "fitout:like:count";
     //内容详情 key:{contentId}
     public static final String CONTENT_DETAIL_KEY = "fitout:content:detail:";
-    //AI对话：穿搭广场内容RAG检索结果缓存 key:{userId}:{keyword}
-    public static final String AI_RAG_CONTEXT_KEY = "fitout:ai:rag:";
-    //AI对话：通用问题响应缓存 key:{userId}:{normalizedMessage}
-    public static final String AI_CHAT_RESPONSE_KEY = "fitout:ai:resp:";
     //AI对话：对话记忆持久化 key:{conversationId}
     public static final String AI_MEMORY_KEY = "fitout:ai:memory:";
-    //AI对话：衣物向量索引持久化 key:{userId}
-    public static final String CLOTHES_VECTOR_KEY = "fitout:ai:vector:clothes:";
+    //AI对话：穿搭知识库向量索引持久化（全局共享，无userId后缀）
+    public static final String KNOWLEDGE_VECTOR_KEY = "fitout:ai:vector:knowledge";
 }

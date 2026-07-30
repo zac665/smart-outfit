@@ -103,32 +103,6 @@ public class ContentServiceImpl extends ServiceImpl<ContentMapper, Content>
         }
     }
 
-    /**
-     * 清除穿搭广场内容 RAG 缓存（fitout:ai:rag:*）。
-     * 内容发布/更新/删除会改变 RAG 检索结果，必须失效，否则 AI 对话仍引用旧内容。
-     * 用 SCAN 而非 keys() 遍历，避免在生产大库上阻塞 Redis。
-     */
-    private void evictRagCache() {
-        String pattern = RedisKeyConstant.AI_RAG_CONTEXT_KEY + "*";
-        try {
-            Set<String> keys = stringRedisTemplate.execute((RedisCallback<Set<String>>) connection -> {
-                Set<String> result = new HashSet<>();
-                ScanOptions options = ScanOptions.scanOptions().match(pattern).count(100).build();
-                try (Cursor<byte[]> cursor = connection.scan(options)) {
-                    while (cursor.hasNext()) {
-                        result.add(new String(cursor.next(), StandardCharsets.UTF_8));
-                    }
-                }
-                return result;
-            });
-            if (keys != null && !keys.isEmpty()) {
-                stringRedisTemplate.delete(keys);
-            }
-        } catch (Exception e) {
-            log.warn("RAG缓存清除失败（忽略）");
-        }
-    }
-
     private void evictDetailCache(Long id) {
         String detailKey = RedisKeyConstant.CONTENT_DETAIL_KEY + id;
         stringRedisTemplate.delete(detailKey);
@@ -216,7 +190,6 @@ public class ContentServiceImpl extends ServiceImpl<ContentMapper, Content>
         content.setUpdatedAt(LocalDateTime.now());
         save(content);
         evictCache();
-        evictRagCache();
 
         return Result.ok();
     }
@@ -340,7 +313,6 @@ public class ContentServiceImpl extends ServiceImpl<ContentMapper, Content>
         removeById(id);
         evictCache();
         evictDetailCache(id);
-        evictRagCache();
         return Result.ok();
     }
 
@@ -365,7 +337,6 @@ public class ContentServiceImpl extends ServiceImpl<ContentMapper, Content>
         }
         removeByIds(contents.stream().map(Content::getId).toList());
         evictCache();
-        evictRagCache();
         return Result.ok("成功删除 " + contents.size() + " 条内容");
     }
 
@@ -408,7 +379,6 @@ public class ContentServiceImpl extends ServiceImpl<ContentMapper, Content>
         updateById(content);
         evictCache();
         evictDetailCache(id);
-        evictRagCache();
         return Result.ok();
     }
 

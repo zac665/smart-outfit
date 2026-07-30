@@ -15,8 +15,8 @@ spring:
       chat:
         options:
           model: qwen3.7-plus
-          temperature: 0.8
-          max_tokens: 2048
+          temperature: 1.2
+          max_tokens: 1024
           multi-model: true
       embedding:
         options:

@@ -193,9 +193,8 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
                     userSlot.release();
                     if (sig == SignalType.CANCEL) {
                         OutfitPlan current = getById(plan.getId());
-                        if (current != null
-                                && ("processing".equals(current.getStatus())
-                                    || "completed".equals(current.getStatus()))) {
+                        // 仅 processing 状态才标记取消；completed 说明已落库成功，不能覆盖
+                        if (current != null && "processing".equals(current.getStatus())) {
                             current.setStatus("cancelled");
                             current.setErrorMsg("用户已停止生成");
                             current.setUpdatedAt(new Date());
@@ -346,7 +345,7 @@ public class OutfitPlanServiceImpl extends ServiceImpl<OutfitPlanMapper, OutfitP
                 : "";
 
         return String.format(
-                "你是一位专业的穿搭顾问。%s%s\n\n" +
+                "%s%s\n\n" +
                 "参考以下用户个人信息（用于贴合其身材特征与穿衣偏好）：\n%s\n\n" +
                 "参考以下用户衣柜信息：\n%s\n\n" +
                 "要求：\n" +
